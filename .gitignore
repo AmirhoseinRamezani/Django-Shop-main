@@ -181,7 +181,7 @@ cython_debug/
 .cursorindexingignore
 
 # Database data directories (PostgreSQL & Docker volumes)
-postgres/
+/postgres/
 postgres-data/
 data/
 *.dat
@@ -189,3 +189,7 @@ data/
 # IDEs
 .idea/
 .vscode/
+# Local database backups and J-03 rollback inventories
+backups/
+scripts/postgres/state/*
+!scripts/postgres/state/.gitkeep

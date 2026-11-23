@@ -127,16 +127,46 @@ JWT_REFRESH_SECRET = _load_jwt_secret("JWT_REFRESH_SECRET")
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
+def _required_database_setting(name: str) -> str:
+    value = config(name, default=None)
+    if value is None or not str(value).strip():
+        raise ImproperlyConfigured(
+            f"{name} is required. Database credentials must be supplied "
+            "explicitly; unsafe PostgreSQL defaults are disabled."
+        )
+    return str(value)
+
+
+def _database_password() -> str:
+    password_file = config("PGDB_PASSWORD_FILE", default=None)
+    if password_file:
+        try:
+            password = Path(password_file).read_text(encoding="utf-8").rstrip("\r\n")
+        except OSError as exc:
+            raise ImproperlyConfigured(
+                "PGDB_PASSWORD_FILE could not be read."
+            ) from exc
+        if not password:
+            raise ImproperlyConfigured("PGDB_PASSWORD_FILE is empty.")
+        return password
+    return _required_database_setting("PGDB_PASSWORD")
+
+
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': config("PGDB_NAME",default='postgres'),                      
-        'USER': config("PGDB_USER",default='postgres'),
-        'PASSWORD': config("PGDB_PASSWORD",default='postgres'),
-        'HOST': config("PGDB_HOST",default='db'),
-        'PORT': config("PGDB_PORT", cast=int,default=5432),
-        'OPTIONS': {
-            'client_encoding': 'UTF8',
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": _required_database_setting("PGDB_NAME"),
+        "USER": _required_database_setting("PGDB_USER"),
+        "PASSWORD": _database_password(),
+        "HOST": config("PGDB_HOST", default="db"),
+        "PORT": config("PGDB_PORT", cast=int, default=5432),
+        "CONN_MAX_AGE": config("PGDB_CONN_MAX_AGE", cast=int, default=60),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "client_encoding": "UTF8",
+            "connect_timeout": config("PGDB_CONNECT_TIMEOUT", cast=int, default=5),
+            "sslmode": config("PGDB_SSLMODE", default="prefer"),
+            "application_name": config("PGDB_APPLICATION_NAME", default="django-shop-main"),
         },
     }
 }

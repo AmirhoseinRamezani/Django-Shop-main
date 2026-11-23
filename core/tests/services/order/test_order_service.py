@@ -531,19 +531,21 @@ class TestAtomicity:
     ):
         cart.add(product)
 
+        orders_before = OrderModel.objects.count()
+
         mocker.patch(
             "order.services.order.OrderItemModel.objects.bulk_create",
-            side_effect=RuntimeError(),
+            side_effect=RuntimeError("Simulated bulk_create failure"),
         )
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="Simulated bulk_create failure"):
             OrderService.create_online_order(
                 user=user,
                 address=address,
                 cart=cart,
             )
 
-        assert OrderModel.objects.count() == 0
+        assert OrderModel.objects.count() == orders_before
 
     def test_event_failure_rolls_back(
         self,
@@ -555,19 +557,21 @@ class TestAtomicity:
     ):
         cart.add(product)
 
+        orders_before = OrderModel.objects.count()
+
         mocker.patch(
             "order.services.order.record_order_event",
-            side_effect=RuntimeError(),
+            side_effect=RuntimeError("Simulated event failure"),
         )
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="Simulated event failure"):
             OrderService.create_online_order(
                 user=user,
                 address=address,
                 cart=cart,
             )
 
-        assert OrderModel.objects.count() == 0
+        assert OrderModel.objects.count() == orders_before
 
     def test_stock_rollback(
         self,

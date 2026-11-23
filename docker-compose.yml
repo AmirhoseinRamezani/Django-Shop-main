@@ -1,3 +1,15 @@
+x-django-common: &django-common
+  build:
+    context: .
+    dockerfile: ./dockerfiles/dev/django/Dockerfile
+  volumes:
+    - ./core:/usr/src/app
+  working_dir: /usr/src/app
+  env_file:
+    - ./envs/dev/django/.env
+  depends_on:
+    db:
+      condition: service_healthy
 
 services:
   db:
@@ -5,33 +17,61 @@ services:
     image: postgres:15-alpine
     volumes:
       - ./postgres/data:/var/lib/postgresql/data
+      - ./scripts/postgres/init:/docker-entrypoint-initdb.d:ro
     environment:
-      POSTGRES_DB: postgres
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ${PGDB_NAME:?Set PGDB_NAME in the project .env}
+      POSTGRES_USER: ${PG_BOOTSTRAP_USER:?Set PG_BOOTSTRAP_USER in the project .env}
+      POSTGRES_PASSWORD: ${PG_BOOTSTRAP_PASSWORD:?Set PG_BOOTSTRAP_PASSWORD in the project .env}
+      DJANGO_MIGRATOR_PASSWORD: ${DJANGO_MIGRATOR_PASSWORD:?Set DJANGO_MIGRATOR_PASSWORD in the project .env}
+      DJANGO_RUNTIME_PASSWORD: ${DJANGO_RUNTIME_PASSWORD:?Set DJANGO_RUNTIME_PASSWORD in the project .env}
     expose:
       - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     restart: always
 
   backend:
+    <<: *django-common
     container_name: backend
-    build:
-      context: .
-      dockerfile: ./dockerfiles/dev/django/Dockerfile
-    volumes:
-      - ./core:/usr/src/app
-    working_dir: /usr/src/app
     command: python manage.py runserver 0.0.0.0:8000
     ports:
       - "8000:8000"
     environment:
-      - DEBUG=True
-      - PGDB_NAME=django_shop_dev
-    env_file:
-      - ./envs/dev/django/.env
-    depends_on:
-      - db
+      DEBUG: ${DEBUG:-True}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      PGDB_NAME: ${PGDB_NAME:?Set PGDB_NAME in the project .env}
+      PGDB_USER: django_runtime
+      PGDB_PASSWORD: ${DJANGO_RUNTIME_PASSWORD:?Set DJANGO_RUNTIME_PASSWORD in the project .env}
+      PGDB_HOST: db
+      PGDB_PORT: "5432"
+      PGDB_SSLMODE: ${PGDB_SSLMODE:-prefer}
+      PGDB_RUNTIME_ROLE: django_runtime
     restart: always
+
+  migrate:
+    <<: *django-common
+    profiles: [migration]
+    command: python manage.py migrate --noinput
+    environment:
+      DEBUG: "False"
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      PGDB_NAME: ${PGDB_NAME:?Set PGDB_NAME in the project .env}
+      PGDB_USER: django_migrator
+      PGDB_PASSWORD: ${DJANGO_MIGRATOR_PASSWORD:?Set DJANGO_MIGRATOR_PASSWORD in the project .env}
+      PGDB_HOST: db
+      PGDB_PORT: "5432"
+      PGDB_SSLMODE: ${PGDB_SSLMODE:-prefer}
+      PGDB_RUNTIME_ROLE: django_runtime
+    restart: "no"
 
   smtp4dev:
     image: rnwood/smtp4dev:v3

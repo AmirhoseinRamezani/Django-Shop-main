@@ -1,0 +1,124 @@
+
+===== 1. Project root =====
+pwd: /c/Users/MSI/Projects/Django-Shop-main
+git branch: payment
+git commit: bb9a33e
+
+===== 2. Host tools =====
+docker: /c/Program Files/Docker/Docker/resources/bin/docker
+bash: /usr/bin/bash
+sed: /usr/bin/sed
+awk: /usr/bin/awk
+git: /mingw64/bin/git
+docker: Docker version 29.0.1, build eedd969
+compose: Docker Compose version v2.40.3-desktop.1
+
+===== 3. Compose services (names only) =====
+backend
+db
+smtp4dev
+
+===== 4. Compose interpolation =====
+docker compose config --quiet: OK (exit 0)
+
+===== 5. .env keys present (values NOT printed) =====
+.env: present
+  ﻿PG_BOOTSTRAP_USER: set (len=8)
+  PG_BOOTSTRAP_PASSWORD: set (len=48)
+  PGDB_NAME: set (len=15)
+  PGDB_SSLMODE: set (len=6)
+  DJANGO_MIGRATOR_PASSWORD: set (len=48)
+  DJANGO_RUNTIME_PASSWORD: set (len=48)
+  DEBUG: set (len=4)
+  ALLOWED_HOSTS: set (len=19)
+  SECRET_KEY: set (len=48)
+  JWT_ACCESS_SECRET: set (len=48)
+  JWT_REFRESH_SECRET: set (len=48)
+
+===== 6. Forbidden keys in envs/dev/django/.env =====
+FOUND forbidden keys:
+PG_BOOTSTRAP_USER=<redacted>
+PG_BOOTSTRAP_PASSWORD=<redacted>
+DJANGO_MIGRATOR_PASSWORD=<redacted>
+DJANGO_RUNTIME_PASSWORD=<redacted>
+
+===== 7. Docker containers (running) =====
+backend backend running 
+db db running healthy
+
+===== 8. PostgreSQL roles =====
+{django_migrator|true|false|false|false|false|,"search_path=public, pg_catalog"}
+{django_runtime|true|false|false|false|false|,"search_path=public, pg_catalog"}
+
+===== 9. Databases =====
+django_shop_dev
+
+===== 10. Schema owners in public =====
+public|django_migrator
+
+===== 11. Financial triggers (enabled?) =====
+
+===== 12. Runtime DELETE on payment tables (expect f) =====
+payment_paymentmodel|false
+
+===== 13. Migration count =====
+migrations=44
+
+===== 14. Backend Django connection user =====
+DB_CONN_FAIL: ImproperlyConfigured
+
+===== 15. File permissions on scripts =====
+-rwxr-xr-x scripts/postgres/apply-runtime-grants.sh*
+-rwxr-xr-x scripts/postgres/backup-existing-db.sh*
+-rwxr-xr-x scripts/postgres/capture-ownership.sh*
+-rwxr-xr-x scripts/postgres/init/10-create-application-roles.sh*
+-rwxr-xr-x scripts/postgres/prepare-security-db.sh*
+-rwxr-xr-x scripts/postgres/prepare-test-db.sh*
+-rwxr-xr-x scripts/postgres/provision-test-db.sh*
+-rwxr-xr-x scripts/postgres/rollback-ownership.sh*
+-rwxr-xr-x scripts/postgres/upgrade-existing-db.sh*
+
+===== 16. CRLF check on shell scripts =====
+  LF:   scripts/postgres/apply-runtime-grants.sh
+  LF:   scripts/postgres/backup-existing-db.sh
+  LF:   scripts/postgres/capture-ownership.sh
+  LF:   scripts/postgres/prepare-security-db.sh
+  LF:   scripts/postgres/prepare-test-db.sh
+  LF:   scripts/postgres/provision-test-db.sh
+  LF:   scripts/postgres/rollback-ownership.sh
+  LF:   scripts/postgres/upgrade-existing-db.sh
+  LF:   scripts/postgres/init/10-create-application-roles.sh
+
+===== 17. .gitignore relevant entries =====
+131:.env
+184:/postgres/
+193:backups/
+194:scripts/postgres/state/*
+
+===== 18. Git tracked postgres/data =====
+WARN: postgres/data is still tracked by git. Run: git rm -r --cached postgres/data
+
+===== 19. pytest.ini =====
+  [pytest]
+  DJANGO_SETTINGS_MODULE = core.settings
+  python_files = tests.py test_*.py *_tests.py
+  
+  addopts =
+      -p no:warnings
+      -ra
+      --strict-markers
+      --reuse-db
+      --tb=short
+  
+  markers =
+      unit
+      service
+      integration
+      performance
+      concurrency
+      e2e
+      slow
+      security
+  
+  env =
+      TESTING=1
