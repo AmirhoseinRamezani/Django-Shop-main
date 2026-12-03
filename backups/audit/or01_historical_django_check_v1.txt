@@ -1,0 +1,18 @@
+﻿HISTORICAL RECORD — v1 drill_final attempt
+==========================================
+This file is NOT the final OR-01 restore evidence.
+v1 restore was incomplete (pg_restore exit -1).
+For authoritative evidence see: or01_drill_v3_exit_codes.txt
+
+Django Health Check Against Restored Database
+Timestamp (UTC): 2026-11-29T18:23:20Z
+Database: drill_final (isolated restore of OR-01)
+Runtime role: django_runtime
+Restore source: django_shop_or01_20261123T094855Z.dump.gpg
+
+manage.py check: PASS
+manage.py shell: connected as django_runtime, db=drill_final
+makemigrations --check --dry-run: No changes detected
+
+Result: PASS — Django successfully connects to the restored database
+        using the restricted runtime role, and the schema is current.

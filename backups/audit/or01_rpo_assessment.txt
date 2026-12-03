@@ -1,0 +1,26 @@
+﻿RPO Assessment (Final)
+======================
+Backup policy: manual, on-demand
+Last backup timestamp (UTC): 2026-11-23T09:48:55Z
+Assessment timestamp (UTC): 2026-12-02T18:11:38Z
+Backup age at assessment: 224.4 hours
+
+Formal maximum RPO: UNDEFINED
+Reason: No automated backup schedule or bounded backup interval exists.
+
+Important:
+  Backup age is not an approved or guaranteed RPO target.
+  Under the current manual backup policy, maximum data loss is unbounded.
+
+Recovery Point Objective (current): up to 224.4 hours of data loss as
+of the assessment timestamp.
+
+Recommendation:
+  - Daily automated backups
+  - Weekly offsite backup verification
+  - Defined retention policy
+  - Scheduled restore drills
+  - Business-approved RPO/RTO targets
+
+Current policy risk: any failure between backups loses all writes
+since the last dump. Automation is required to bound RPO.

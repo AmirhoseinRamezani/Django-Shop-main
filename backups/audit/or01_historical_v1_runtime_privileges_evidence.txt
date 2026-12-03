@@ -1,0 +1,16 @@
+﻿       table_name       | privilege_type 
+------------------------+----------------
+ order_ordermodel       | INSERT
+ order_ordermodel       | SELECT
+ order_ordermodel       | UPDATE
+ payment_paymentattempt | INSERT
+ payment_paymentattempt | SELECT
+ payment_paymentattempt | UPDATE
+ payment_paymentmodel   | INSERT
+ payment_paymentmodel   | SELECT
+ payment_paymentmodel   | UPDATE
+ payment_refund         | INSERT
+ payment_refund         | SELECT
+ payment_refund         | UPDATE
+(12 rows)
+

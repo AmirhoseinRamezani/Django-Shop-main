@@ -1,0 +1,38 @@
+﻿HISTORICAL EXECUTION RECORD
+===========================
+This file contains incomplete historical attempts.
+It is NOT the final OR-01 restore report.
+
+------------------------------------------------------------
+v1 (2026-11-29): INCOMPLETE
+------------------------------------------------------------
+Command                    ExitCode  Classification  Notes
+-------------------------  --------  --------------  ---------------------------
+globals_restore                   3  TOLERATED       role "django_migrator" already exists
+schema_ownership_transfer         0  PASS            public -> django_migrator
+pg_restore                       -1  FAIL            target DB not empty; function
+                                                     already exists; --clean --if-exists
+                                                     NEVER executed
+manage_py_check                   0  PASS            against drill_final
+manage_py_shell_connection        0  PASS            against drill_final
+makemigrations_check              0  PASS            no drift
+
+v1 status: INCOMPLETE — pg_restore FAIL is the disqualifier.
+Evidence files captured during v1 (ownership, triggers, ACL) reflect the
+pre-existing target state, NOT a successful restore of the archive.
+
+------------------------------------------------------------
+v2 (2026-11-30): HISTORICAL RECORD
+------------------------------------------------------------
+Historical record contains missing exit codes.
+Results are NOT independently verifiable.
+Overall status: NOT VERIFIED.
+
+Note: The v2 run used `docker compose run --network`, which is not
+supported by the installed Docker Compose version. Django checks
+failed with "unknown flag: --network". No v2 result is authoritative.
+
+------------------------------------------------------------
+FINAL SUCCESSFUL RESTORE EVIDENCE
+------------------------------------------------------------
+See: or01_drill_v3_exit_codes.txt

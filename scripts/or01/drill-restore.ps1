@@ -1,6 +1,5 @@
 ﻿# ============================================================
-# OR-01 Isolated Restore Drill - v3 (final)
-# Uses docker run (not docker compose run) for --network support
+# OR-01 Isolated Restore Drill - v4 (safe resource handling)
 # ============================================================
 param(
     [string]$DumpPath    = "$env:TEMP\or01_drill_work\or01.dump",
@@ -23,18 +22,23 @@ if (-not $imgExists) {
 $DrillNet      = 'or01_recovery_net'
 $ContainerName = 'or01-db'
 $DbName        = 'or01_restore'
+$RunId         = [guid]::NewGuid().ToString('N')
 $AuditDir      = '.\backups\audit'
-$ExitLog       = Join-Path $AuditDir 'or01_drill_v2_exit_codes.txt'
-$GlobalsLog    = Join-Path $AuditDir 'or01_v2_globals_restore.log'
-$RestoreLog    = Join-Path $AuditDir 'or01_v2_pg_restore.log'
-$OwnershipOut  = Join-Path $AuditDir 'or01_v2_ownership.txt'
-$TriggersOut   = Join-Path $AuditDir 'or01_v2_triggers.txt'
-$AclOut        = Join-Path $AuditDir 'or01_v2_runtime_acl.txt'
+
+$ExitLog        = Join-Path $AuditDir 'or01_drill_v3_exit_codes.txt'
+$GlobalsLog     = Join-Path $AuditDir 'or01_v2_globals_restore.log'
+$RestoreLog     = Join-Path $AuditDir 'or01_v2_pg_restore.log'
+$OwnershipOut   = Join-Path $AuditDir 'or01_v2_ownership.txt'
+$TriggersOut    = Join-Path $AuditDir 'or01_v2_triggers.txt'
+$AclOut         = Join-Path $AuditDir 'or01_final_six_financial_tables_acl.txt'
 $DjangoCheckLog = Join-Path $AuditDir 'or01_v2_django_check.log'
 $DjangoConnLog  = Join-Path $AuditDir 'or01_v2_django_conn.log'
 $DjangoMigLog   = Join-Path $AuditDir 'or01_v2_makemigrations.log'
 
 New-Item -ItemType Directory -Force -Path $AuditDir | Out-Null
+
+$createdNetwork   = $false
+$createdContainer = $false
 
 # ---- Read runtime password from .env (no printing) ----
 $envMap = @{}
@@ -54,7 +58,6 @@ function Add-Result {
     Write-Host ("  {0,-32} exit={1,-4} {2}" -f $Name, $Code, $Class)
 }
 
-# ---- Safe docker invocation (suppress NativeCommandError on stderr) ----
 function Invoke-DockerSafe {
     param([string]$LogFile, [scriptblock]$Command)
     $prev = $ErrorActionPreference
@@ -67,29 +70,86 @@ function Invoke-DockerSafe {
     }
 }
 
+# ---- Safe cleanup (only removes resources created by THIS run) ----
 $cleanup = {
     Write-Host "`n[cleanup]"
-    docker rm -f $ContainerName 2>$null | Out-Null
-    docker network rm $DrillNet 2>$null | Out-Null
+
+    if ($createdContainer) {
+        $labelsJson = docker inspect --format '{{json .Config.Labels}}' $ContainerName 2>$null
+        if ($LASTEXITCODE -eq 0 -and $labelsJson) {
+            try {
+                $labels = $labelsJson | ConvertFrom-Json
+                if ($labels.'or01.run' -eq $RunId) {
+                    docker rm -f $ContainerName | Out-Null
+                    if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to remove owned recovery container." }
+                } else {
+                    Write-Warning "Container ownership mismatch. Leaving untouched."
+                }
+            } catch {
+                Write-Warning "Failed to parse container labels. Leaving untouched."
+            }
+        } else {
+            Write-Warning "Container not found or inspect failed. Skipping."
+        }
+    }
+
+    if ($createdNetwork) {
+        $netLabelsJson = docker network inspect --format '{{json .Labels}}' $DrillNet 2>$null
+        if ($LASTEXITCODE -eq 0 -and $netLabelsJson) {
+            try {
+                $netLabels = $netLabelsJson | ConvertFrom-Json
+                if ($netLabels.'or01.run' -eq $RunId) {
+                    docker network rm $DrillNet | Out-Null
+                    if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to remove owned recovery network." }
+                } else {
+                    Write-Warning "Network ownership mismatch. Leaving untouched."
+                }
+            } catch {
+                Write-Warning "Failed to parse network labels. Leaving untouched."
+            }
+        } else {
+            Write-Warning "Network not found or inspect failed. Skipping."
+        }
+    }
 }
 
 try {
-    # ---- 1. cleanup any prior state ----
-    Write-Host "`n[1/9] Pre-cleanup"
-    if (docker ps -aq -f "name=^${ContainerName}$") { docker rm -f $ContainerName | Out-Null }
-    if (docker network ls --format '{{.Name}}' | Where-Object { $_ -eq $DrillNet }) {
-        docker network rm $DrillNet | Out-Null
+    # ---- 1. Preflight collision check (never removes existing resources) ----
+    Write-Host "`n[1/9] Preflight resource collision check"
+
+    $existingContainer = docker ps -aq --filter "name=^${ContainerName}$"
+    if ($LASTEXITCODE -ne 0) { throw "Docker container inspection failed." }
+
+    $existingNetwork = docker network ls --filter "name=^${DrillNet}$" --format '{{.Name}}'
+    if ($LASTEXITCODE -ne 0) { throw "Docker network inspection failed." }
+
+    if ($existingContainer -or $existingNetwork) {
+        throw "OR-01 resource collision detected. No existing resource was removed. Resolve manually before re-running."
     }
 
-    # ---- 2. isolated network + db ----
+    # ---- 2. Create isolated network + DB container ----
     Write-Host "`n[2/9] Create isolated network and DB container"
-    docker network create $DrillNet | Out-Null
+
+    $networkId = docker network create `
+        --label "or01.drill=true" `
+        --label "or01.run=$RunId" `
+        $DrillNet
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create recovery network." }
+    $createdNetwork = $true
+
     $tempPw = "temp_drill_$(Get-Random -Maximum 999999)"
-    docker run -d --name $ContainerName --network $DrillNet `
+    $containerId = docker run -d `
+        --name $ContainerName `
+        --network $DrillNet `
+        --label "or01.drill=true" `
+        --label "or01.run=$RunId" `
         --health-cmd "pg_isready -U postgres -d $DbName" `
         --health-interval 2s --health-timeout 2s --health-retries 30 `
-        -e POSTGRES_PASSWORD=$tempPw -e POSTGRES_DB=$DbName `
-        postgres:15-alpine | Out-Null
+        -e "POSTGRES_PASSWORD=$tempPw" `
+        -e "POSTGRES_DB=$DbName" `
+        postgres:15-alpine
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create recovery container." }
+    $createdContainer = $true
 
     $maxWait = 90; $waited = 0
     while ($true) {
@@ -99,12 +159,12 @@ try {
         Start-Sleep 2; $waited += 2
     }
 
-    # ---- 3. copy archive ----
+    # ---- 3. Copy archive ----
     Write-Host "`n[3/9] Copy archive"
     docker cp $DumpPath    "${ContainerName}:/tmp/drill.dump"    | Out-Null
     docker cp $GlobalsPath "${ContainerName}:/tmp/globals.sql"  | Out-Null
 
-    # ---- 4. globals ----
+    # ---- 4. Globals ----
     Write-Host "`n[4/9] Restore globals"
     $rc = Invoke-DockerSafe -LogFile $GlobalsLog -Command {
         docker exec $ContainerName psql -U postgres -d postgres `
@@ -116,7 +176,6 @@ try {
     elseif ($rc -ne 0) { Add-Result 'globals_restore' $rc 'TOLERATED' 'duplicate roles only' }
     else { Add-Result 'globals_restore' $rc 'PASS' }
 
-    # Sync runtime password from .env (globals may carry old password)
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     docker exec $ContainerName psql -U postgres -d postgres `
@@ -125,7 +184,7 @@ try {
     $ErrorActionPreference = $prev
     Add-Result 'runtime_password_sync' $syncRc $(if ($syncRc -eq 0) {'PASS'} else {'FAIL'})
 
-    # ---- 5. schema ownership ----
+    # ---- 5. Schema ownership ----
     Write-Host "`n[5/9] Schema ownership"
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -145,7 +204,7 @@ try {
     if ($rc -eq 0 -and $errs -eq 0) { Add-Result 'pg_restore' $rc 'PASS' }
     else { Add-Result 'pg_restore' $rc 'FAIL' "errors=$errs" }
 
-    # ---- 7. integrity ----
+    # ---- 7. Integrity ----
     Write-Host "`n[7/9] Integrity"
     $migCount = docker exec $ContainerName psql -U postgres -d $DbName -Atc `
         "SELECT count(*) FROM django_migrations;" 2>$null
@@ -162,17 +221,44 @@ try {
     Add-Result 'integrity_acl_delete' $(if ($aclDel.Trim() -eq 'f') {0} else {1}) `
         $(if ($aclDel.Trim() -eq 'f') {'PASS'} else {'FAIL'}) "runtime_DELETE=$aclDel"
 
+    # Ownership
     docker exec $ContainerName psql -U postgres -d $DbName -Atc `
         "SELECT tablename, tableowner FROM pg_tables WHERE schemaname='public' ORDER BY tablename;" 2>$null |
         Out-File $OwnershipOut -Encoding utf8
+
+    # Triggers
     docker exec $ContainerName psql -U postgres -d $DbName -Atc `
         "SELECT tgname, tgenabled FROM pg_trigger WHERE NOT tgisinternal AND tgname LIKE '%financial%' ORDER BY tgname;" 2>$null |
         Out-File $TriggersOut -Encoding utf8
-    docker exec $ContainerName psql -U postgres -d $DbName -Atc `
-        "SELECT table_name, privilege_type FROM information_schema.table_privileges WHERE grantee='django_runtime' AND table_schema='public' ORDER BY table_name, privilege_type;" 2>$null |
-        Out-File $AclOut -Encoding utf8
 
-    # ---- 8. Django checks via docker run (NOT docker compose run) ----
+    # ACL six financial tables (new query)
+    $aclQuery = @"
+SELECT
+    tbl AS table_name,
+    has_table_privilege('django_runtime', tbl, 'SELECT')     AS can_select,
+    has_table_privilege('django_runtime', tbl, 'INSERT')     AS can_insert,
+    has_table_privilege('django_runtime', tbl, 'UPDATE')     AS can_update,
+    has_table_privilege('django_runtime', tbl, 'DELETE')     AS can_delete,
+    has_table_privilege('django_runtime', tbl, 'TRUNCATE')   AS can_truncate,
+    has_table_privilege('django_runtime', tbl, 'REFERENCES') AS can_references,
+    has_table_privilege('django_runtime', tbl, 'TRIGGER')    AS can_trigger
+FROM (
+    VALUES
+        ('order_ordermodel'),
+        ('payment_paymentmodel'),
+        ('payment_paymentattempt'),
+        ('payment_refund'),
+        ('payment_paymentresolution'),
+        ('payment_gatewaylog')
+) AS financial_tables(tbl)
+ORDER BY tbl;
+"@
+
+    $aclRows = docker exec $ContainerName psql -U postgres -d $DbName -v ON_ERROR_STOP=1 -c $aclQuery 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to capture six-table runtime ACL evidence." }
+    $aclRows | Out-File $AclOut -Encoding utf8
+
+    # ---- 8. Django checks via docker run ----
     Write-Host "`n[8/9] Django checks via temporary backend container"
 
     $mountPath = (Resolve-Path .\core).Path
@@ -208,15 +294,16 @@ try {
     }
     Add-Result 'makemigrations_check' $rc $(if ($rc -eq 0) {'PASS'} else {'FAIL'})
 
-    # ---- 9. exit log ----
+    # ---- 9. Exit log ----
     Write-Host "`n[9/9] Writing exit log"
     $ts = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $failCount = ($results | Where-Object { $_.Class -eq 'FAIL' }).Count
     $overall = if ($failCount -eq 0) { 'PASS' } else { 'FAIL' }
 
     @"
-OR-01 Restore Drill - Exit Codes (v3 fresh isolated restore)
+OR-01 Restore Drill - Exit Codes (v4 fresh isolated restore)
 Timestamp (UTC): $ts
+Run ID: $RunId
 Network: $DrillNet
 Container: $ContainerName (postgres:15-alpine)
 Target DB: $DbName

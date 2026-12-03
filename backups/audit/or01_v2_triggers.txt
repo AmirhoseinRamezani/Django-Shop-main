@@ -1,0 +1,4 @@
+﻿order_financial_snapshot_insert_guard|O
+order_financial_snapshot_update_guard|O
+payment_immutable_financial_identity_update_guard|O
+payment_order_financial_snapshot_insert_guard|O

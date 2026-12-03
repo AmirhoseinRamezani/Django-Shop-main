@@ -1,2 +1,8 @@
-# Auto detect text files and perform LF normalization
+﻿# Default: normalize text files to LF in repo
 * text=auto
+
+# Shell scripts must always be LF (they run in Linux containers)
+*.sh text eol=lf
+
+# Audit evidence files: preserve byte-for-byte content
+backups/audit/** -text

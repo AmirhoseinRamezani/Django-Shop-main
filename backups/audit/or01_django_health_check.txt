@@ -1,0 +1,66 @@
+﻿OR-01 Django Health Check — Consolidated
+=========================================
+Timestamp (UTC): <FILL_AFTER_RUN>
+Purpose: Record Django health checks against (a) baseline dev DB and
+         (b) isolated restore target. These are DISTINCT databases and
+         must not be conflated.
+
+------------------------------------------------------------
+A. Baseline check (pre-restore, dev DB)
+------------------------------------------------------------
+Database: django_shop_dev
+Runtime role: django_runtime
+Timestamp (UTC): 2026-11-28T22:21:22Z
+Source: original development database (NOT a restore target)
+
+manage.py check:
+  System check identified no issues (0 silenced).
+manage.py makemigrations --check --dry-run:
+  No changes detected
+manage.py shell connection:
+  OK: django_runtime
+
+Interpretation: baseline only. NOT evidence of restore success.
+
+------------------------------------------------------------
+B. Restored-DB check (post-restore, isolated target)
+------------------------------------------------------------
+Database: drill_final
+Runtime role: django_runtime
+Restore source: django_shop_or01_20261123T094855Z.dump.gpg
+Timestamp (UTC): 2026-11-29T18:23:20Z
+
+manage.py check:
+  PASS — System check identified no issues.
+manage.py shell connection:
+  PASS — connected as django_runtime, db=drill_final
+manage.py makemigrations --check --dry-run:
+  PASS — No changes detected
+
+Interpretation: this is the ONLY section valid as restore-drill evidence.
+
+------------------------------------------------------------
+C. Drill v4 check (fresh isolated restore, 2026-12-02)
+------------------------------------------------------------
+Database: or01_restore
+Runtime role: django_runtime
+Network: or01_recovery_net (isolated, labeled)
+Restore source: django_shop_or01_20261123T094855Z.dump
+Run ID: 4be348a0c67342e88efde8c05ae1b7db
+Timestamp (UTC): 2026-12-02T20:21:17Z
+
+manage.py check:
+  PASS - System check identified no issues (0 silenced).
+manage.py shell connection:
+  PASS - user=django_runtime, db=or01_restore, host=or01-db
+manage.py makemigrations --check --dry-run:
+  PASS - No changes detected
+
+Interpretation: this is the CURRENT valid restore-drill evidence.
+
+------------------------------------------------------------
+Result
+------------------------------------------------------------
+Baseline (A):   informational only
+Restored v1 (B): INCOMPLETE — see or01_historical_django_check_v1.txt
+Restored v4 (C): PASS

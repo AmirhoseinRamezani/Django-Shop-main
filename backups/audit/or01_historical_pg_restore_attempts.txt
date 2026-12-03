@@ -1,0 +1,20 @@
+﻿HISTORICAL PG_RESTORE ATTEMPTS
+==============================
+This file records incomplete historical pg_restore attempts.
+It is NOT the final OR-01 restore report.
+
+Source: django_shop_or01_20261123T094855Z.dump.gpg
+Target: drill_final (isolated postgres:15-alpine)
+
+Attempt 1 (no --clean):
+  exit code: -1 (FAIL)
+  reason: function "payment_guard_immutable_financial_identity" already exists
+  → target DB was not empty; pg_restore without --clean cannot overwrite
+
+Attempt 2 (--clean --if-exists):
+  exit code: N/A (container or01_final was already removed before this attempt)
+  → NOT EXECUTED
+
+Final result: INCOMPLETE — restore drill must be re-run on a fresh container.
+
+Authoritative restore evidence: see or01_drill_v3_exit_codes.txt.

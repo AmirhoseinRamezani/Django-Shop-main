@@ -1,0 +1,10 @@
+﻿        table_name         | can_select | can_insert | can_update | can_delete | can_truncate | can_references | can_trigger 
+---------------------------+------------+------------+------------+------------+--------------+----------------+-------------
+ order_ordermodel          | t          | t          | t          | f          | f            | f              | f
+ payment_gatewaylog        | t          | t          | f          | f          | f            | f              | f
+ payment_paymentattempt    | t          | t          | t          | f          | f            | f              | f
+ payment_paymentmodel      | t          | t          | t          | f          | f            | f              | f
+ payment_paymentresolution | t          | t          | t          | f          | f            | f              | f
+ payment_refund            | t          | t          | t          | f          | f            | f              | f
+(6 rows)
+

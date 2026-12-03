@@ -1,0 +1,19 @@
+﻿RTO Drill Measurement
+Timestamp (UTC): 2026-11-28T22:21:09Z
+Restore source: django_shop_or01_20261123T094855Z.dump.gpg
+Steps measured: GPG decrypt + container start + pg_restore + first SELECT
+Measured RTO: 17.66 seconds
+Target restoration database: postgres:15-alpine, local Docker, no network
+
+Caveats for production:
+  - Measured against an empty J-03 baseline (209 KB plaintext dump).
+  - Production database with real data will be larger; multiply by a safety
+    factor (for example, 10x for a 10 GB database on local SSD, or 30-50x
+    for a network-attached volume).
+  - RTO excludes: application restart, DNS/load-balancer cutover, and
+    dependent-service reconnection.
+  - Production target RTO should be documented separately and reviewed
+    against the business continuity requirement.
+
+Result: PASS (measured RTO well below any reasonable target for a
+        baseline-sized database).

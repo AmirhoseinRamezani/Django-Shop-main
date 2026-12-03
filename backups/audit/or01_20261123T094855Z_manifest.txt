@@ -1,0 +1,103 @@
+﻿==========================================================
+OR-01 Encrypted Backup Manifest — FINAL
+==========================================================
+Timestamp (UTC): 2026-12-02T18:11:38Z
+Purpose: Encrypted snapshot of J-03 baseline database state.
+Final restated: 2026-12-02
+
+Files:
+  django_shop_or01_20261123T094855Z.dump.gpg
+  django_shop_or01_20261123T094855Z.dump.gpg.sha256
+  django_shop_or01_20261123T094855Z_globals.sql.gpg
+  project-secrets_or01_20261123T094855Z.tar.gz.gpg
+  project-secrets_or01_20261123T094855Z.tar.gz.gpg.sha256
+
+SHA-256 checksums (database + globals):
+  53b1695df4bfe142e3ea5c547fde0ce283de878b02e921ed8570181e8414553f *./backups/django_shop_or01_20261123T094855Z.dump.gpg
+  ebe3a2a67a89e67a49a7fece931518651776c2cdfd02b57068c0da10ac2140d5 *./backups/django_shop_or01_20261123T094855Z_globals.sql.gpg
+
+SHA-256 checksum (secrets archive):
+  ce8a304601f8da10da54797d1e807a0c5140bb704784953b0c67c1a4f1f42725 *./backups/secrets/project-secrets_or01_20261123T094855Z.tar.gz.gpg
+
+Encryption: GPG symmetric (passphrase held separately, not stored here).
+Note: This is a NEW snapshot of the J-03 baseline. It does NOT replace the
+historical django_shop_dev_pre_j03 backup, which must remain untouched.
+
+==========================================================
+DR Drill Result — FINAL
+==========================================================
+
+J-03 Status: VERIFIED
+
+Evidence:
+  - pytest -m "not security": 980 passed, 15 deselected
+  - pytest -m security: 15 passed, 980 deselected
+  - manage.py check: no issues
+  - makemigrations --check: No changes detected
+  - django_runtime / django_migrator role flags: NOSUPERUSER, NOCREATEDB,
+    NOCREATEROLE, NOREPLICATION, NOBYPASSRLS, NOINHERIT
+  - runtime has no DELETE on financial tables
+  - 4 financial triggers enabled (tgenabled='O')
+
+OR-01 Status: PASS
+
+Restore drill:
+  Date: 2026-12-02
+  PostgreSQL: 15-alpine
+  Network: or01_recovery_net (isolated, labeled)
+  Container: or01-db (labeled)
+  Target database: or01_restore
+  Run ID: 4be348a0c67342e88efde8c05ae1b7db
+
+Restore evidence (all PASS, exit 0):
+  - or01_drill_v3_exit_codes.txt
+  - or01_v2_globals_restore.log
+  - or01_v2_ownership.txt (42 tables, all django_migrator)
+  - or01_v2_triggers.txt (4 triggers, all O)
+  - or01_v2_django_check.log (no issues)
+  - or01_v2_django_conn.log (django_runtime -> or01_restore)
+  - or01_v2_makemigrations.log (No changes detected)
+
+Note: pg_restore raw output not retained (exit 0 confirmed via
+or01_drill_v3_exit_codes.txt). The original log file was empty/
+invalid and has been removed.
+
+ACL evidence (six financial tables, from or01_restore):
+  - or01_final_six_financial_tables_acl.txt
+    order_ordermodel          : S,I,U=t; D,TR,R,T=f
+    payment_paymentmodel      : S,I,U=t; D,TR,R,T=f
+    payment_paymentattempt    : S,I,U=t; D,TR,R,T=f
+    payment_refund            : S,I,U=t; D,TR,R,T=f
+    payment_paymentresolution : S,I,U=t; D,TR,R,T=f
+    payment_gatewaylog        : S,I=t; U,D,TR,R,T=f
+
+Ownership evidence:
+  - or01_v2_ownership.txt
+  - 42 application tables owned by django_migrator
+
+RTO:
+  17.66 seconds (baseline local Docker, ~209 KB dump).
+  Excludes production traffic cutover, application restart,
+  external service reconnection, and production-scale storage.
+
+==========================================================
+RPO Assessment:
+  Backup policy: manual, on-demand
+  Last backup timestamp (UTC): 2026-11-23T09:48:55Z
+  Final assessment date: 2026-12-02
+  Backup age at assessment: 224.4 hours
+
+  Formal maximum RPO: UNDEFINED
+  Reason: No automated backup schedule or bounded backup interval exists.
+
+  Important:
+    Backup age is not an approved or guaranteed RPO target.
+    Under the current manual backup policy, maximum data loss is unbounded.
+
+  Recommendation:
+    - Daily automated backups
+    - Weekly offsite backup verification
+    - Defined retention policy
+    - Scheduled restore drills
+    - Business-approved RPO/RTO targets
+==========================================================

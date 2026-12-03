@@ -1,0 +1,26 @@
+﻿OR-01 Restore Drill - Exit Codes (v4 fresh isolated restore)
+Timestamp (UTC): 2026-12-02T20:21:17Z
+Run ID: 4be348a0c67342e88efde8c05ae1b7db
+Network: or01_recovery_net
+Container: or01-db (postgres:15-alpine)
+Target DB: or01_restore
+Backend image: django-shop-main-backend
+
+
+Command                ExitCode Class Note
+-------                -------- ----- ----
+globals_restore               0 PASS
+runtime_password_sync         0 PASS
+schema_ownership              0 PASS
+pg_restore                    0 PASS
+integrity_migrations          0 PASS  migrations=44
+integrity_triggers            0 PASS  triggers=4
+integrity_acl_delete          0 PASS  runtime_DELETE=f
+django_check                  0 PASS
+django_live_connection        0 PASS
+makemigrations_check          0 PASS
+
+
+
+Overall: PASS
+Fails: 0
