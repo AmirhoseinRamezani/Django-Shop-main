@@ -4,5 +4,5 @@
 # Shell scripts must always be LF (they run in Linux containers)
 *.sh text eol=lf
 
-# Audit evidence files: preserve byte-for-byte content
-backups/audit/** -text
+# Audit evidence files: normalize to text with LF
+backups/audit/** text eol=lf
