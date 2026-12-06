@@ -87,6 +87,7 @@ class PaymentErrorCode:
     # Payment
     PAYMENT_NOT_FOUND = "payment.not_found"
     PAYMENT_ALREADY_SUCCESSFUL = "payment.already_successful"
+    DUPLICATE_SUCCESSFUL_PAYMENT = "payment.duplicate_successful_payment"
     PAYMENT_ALREADY_FAILED = "payment.already_failed"
     PAYMENT_NOT_PENDING = "payment.not_pending"
     PAYMENT_NOT_REFUNDABLE = "payment.not_refundable"
@@ -577,6 +578,40 @@ class PaymentDuplicateRecordError(PaymentPersistenceError):
     A database uniqueness constraint was violated.
     """
     code = PaymentErrorCode.DUPLICATE_RECORD
+
+class DuplicateSuccessfulPaymentError(PaymentPersistenceError):
+    """
+    An Order already has a different successful Payment.
+
+    Raised from two surfaces:
+
+    - PaymentRepository.save(): the PostgreSQL partial unique index
+      'payment_one_success_per_order' rejected the write with
+      SQLSTATE 23505, translated inside a savepoint so the outer
+      transaction remains usable.
+    - confirm_order_payment(): defense-in-depth domain guard that runs
+      after the Order and Payment locks and before any mutation, so the
+      canonical finalization path fails closed without relying on the
+      index alone.
+    """
+
+    code = PaymentErrorCode.DUPLICATE_SUCCESSFUL_PAYMENT
+
+    def __init__(
+        self,
+        *,
+        order_id: int | None = None,
+        payment_id: int | None = None,
+    ) -> None:
+        details: dict[str, Any] = {}
+        if order_id is not None:
+            details["order_id"] = order_id
+        if payment_id is not None:
+            details["payment_id"] = payment_id
+        super().__init__(
+            "A different successful Payment already exists for this Order.",
+            details=details,
+        )
 
 class PaymentRecordNotFoundError(PaymentPersistenceError):
     """

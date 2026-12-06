@@ -18,6 +18,7 @@ from order.services.state_machine import (
 )
 
 from payment.enums import PaymentAttemptStatus
+from payment.exceptions import DuplicateSuccessfulPaymentError
 from payment.policies import PaymentPolicy
 from payment.repositories.payment_attempt_repository import (
     PaymentAttemptRepository,
@@ -118,12 +119,28 @@ def confirm_order_payment(
                 _("No successful payment found")
             )
 
-        if len(successful_payments) != 1:
-            raise ValidationError(
-                _("Multiple successful Payments found for Order")
-            )
-
         payment = successful_payments[0]
+
+    # Defense in depth for both resolution paths. The PostgreSQL partial
+    # unique index 'payment_one_success_per_order' is the authoritative
+    # S1 guard. This is intentionally a plain read: taking row locks on
+    # competing SUCCESS Payments here would introduce a new cross-aggregate
+    # lock surface (Design A forbids lock graph changes in W1/W2 and in
+    # canonical finalization). Any actual race is caught by
+    # PaymentRepository.save() translating IntegrityError(23505) into
+    # DuplicateSuccessfulPaymentError.
+    has_other_successful_payment = (
+        PaymentRepository
+        .successful_for_order(order.pk)
+        .exclude(pk=payment.pk)
+        .exists()
+    )
+    if has_other_successful_payment:
+        raise DuplicateSuccessfulPaymentError(
+            order_id=order.pk,
+            payment_id=payment.pk,
+        )
+
     # ==========================================================
     # 4. PAYMENT ↔ ORDER FINANCIAL IDENTITY
     # ==========================================================

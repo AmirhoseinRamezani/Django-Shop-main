@@ -111,6 +111,11 @@ class PaymentModel(models.Model):
                 condition=Q(status=PaymentStatusType.PENDING),
                 name="payment_one_pending_per_order",
             ),
+            models.UniqueConstraint(
+                fields=("order",),
+                condition=Q(status=PaymentStatusType.SUCCESS),
+                name="payment_one_success_per_order",
+            ),
         ]
 
     def save(self, *args: Any, **kwargs: Any) -> None:

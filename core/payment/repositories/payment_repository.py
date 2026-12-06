@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import IntegrityError, transaction
 from django.db.models import F, QuerySet
 from django.utils import timezone
 
 from payment.enums import PaymentStatusType
 from payment.managers import _PAYMENT_CORE_REPOSITORY_WRITE_TOKEN
-from payment.exceptions import PaymentStaleVersionError
+from payment.exceptions import (
+    DuplicateSuccessfulPaymentError,
+    PaymentStaleVersionError,
+)
 from payment.models import PaymentModel
 from payment.repositories.base import BaseRepository
 
@@ -679,17 +683,42 @@ class PaymentRepository(
         # Compare-and-swap
         # --------------------------------------------
 
-        rows_affected = (
-            cls.model.objects
-            .filter(
-                pk=payment.pk,
-                version=expected_version,
+        try:
+            # A dedicated savepoint keeps an enclosing transaction usable
+            # when PostgreSQL rejects a competing SUCCESS transition.
+            with transaction.atomic():
+                rows_affected = (
+                    cls.model.objects
+                    .filter(
+                        pk=payment.pk,
+                        version=expected_version,
+                    )
+                    ._repository_update(
+                        _PAYMENT_CORE_REPOSITORY_WRITE_TOKEN,
+                        **update_kwargs,
+                    )
+                )
+        except IntegrityError as exc:
+            cause = exc.__cause__
+            diagnostics = getattr(cause, "diag", None)
+            constraint_name = getattr(diagnostics, "constraint_name", None)
+            sqlstate = (
+                getattr(cause, "sqlstate", None)
+                or getattr(cause, "pgcode", None)
             )
-            ._repository_update(
-                _PAYMENT_CORE_REPOSITORY_WRITE_TOKEN,
-                **update_kwargs,
-            )
-        )
+            if (
+                sqlstate == "23505"
+                and constraint_name == "payment_one_success_per_order"
+            ):
+                raise DuplicateSuccessfulPaymentError(
+                    order_id=payment.order_id,
+                    payment_id=payment.pk,
+                ) from exc
+            # Deliberate fallback: any other IntegrityError (unrelated
+            # constraint, FK, check, or a driver without diagnostics) is
+            # re-raised untouched so infrastructure monitoring sees the
+            # original failure. Do not broaden this translation.
+            raise
 
         # --------------------------------------------
         # Concurrent modification

@@ -260,6 +260,24 @@ class TestConfirmOrderPayment:
 
         assert kwargs["actor"] == order.user
 
+    def test_confirm_order_payment_guards_against_competing_success_payment(
+        self, order, success_payment, monkeypatch,
+    ):
+        from payment.exceptions import DuplicateSuccessfulPaymentError
+
+        class _FakeQS:
+            def exclude(self, **kw): return self
+            def exists(self): return True
+
+        monkeypatch.setattr(
+            PaymentRepository,
+            "successful_for_order",
+            classmethod(lambda cls, order_id: _FakeQS()),
+        )
+
+        with pytest.raises(DuplicateSuccessfulPaymentError):
+            confirm_order_payment(order.id)
+
 
 # ==========================================================
 # FAILURE SCENARIOS
@@ -663,35 +681,28 @@ class TestIdempotency:
 
 class TestMultiplePayments:
 
-    def test_ambiguous_success_payments_are_rejected(
+    def test_second_successful_payment_is_rejected_by_database_invariant(
         self,
         order,
         success_payment,
         payment_factory,
     ):
-        another = payment_factory(
-            order=order,
-            status=PaymentStatusType.SUCCESS,
-        )
+        from payment.exceptions import DuplicateSuccessfulPaymentError
 
-        _make_success_attempt(
-            another,
-            authority_id="AUTH-ANOTHER",
-            gateway_reference="REF-ANOTHER",
-            gateway_transaction_id="TXN-ANOTHER",
-        )
+        another = payment_factory(order=order)
+        another.succeed()
 
-        with pytest.raises(
-            ValidationError,
-            match="Multiple successful Payments found for Order",
-        ):
-            confirm_order_payment(
-                order.id,
-            )
+        with pytest.raises(DuplicateSuccessfulPaymentError):
+            PaymentRepository.save(
+                another,
+                update_fields=["status"],
+             )
 
         success_payment.refresh_from_db()
         another.refresh_from_db()
 
+        assert success_payment.status == PaymentStatusType.SUCCESS
+        assert another.status == PaymentStatusType.PENDING
         assert success_payment.is_consumed is False
         assert another.is_consumed is False
 

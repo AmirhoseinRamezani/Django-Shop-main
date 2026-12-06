@@ -3,7 +3,11 @@
 from decimal import Decimal
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import (
+    IntegrityError,
+    connection,
+    transaction,
+)
 
 from payment.enums import PaymentStatusType
 from payment.exceptions import PaymentStaleVersionError
@@ -140,3 +144,40 @@ class TestPaymentRepository:
 
         assert queryset.query.select_for_update is True
         assert queryset.query.select_for_update_skip_locked is True
+
+@pytest.mark.django_db(transaction=True)
+def test_success_constraint_translation_keeps_outer_transaction_usable(
+    order,
+    success_payment,
+    payment_factory,
+):
+    from payment.exceptions import DuplicateSuccessfulPaymentError
+
+    if connection.vendor != "postgresql":
+        pytest.skip("The SUCCESS partial unique constraint is PostgreSQL-only.")
+
+    competing_payment = payment_factory(order=order)
+    competing_payment.succeed()
+
+    with transaction.atomic():
+        with pytest.raises(DuplicateSuccessfulPaymentError) as exc_info:
+            PaymentRepository.save(
+                competing_payment,
+                update_fields=["status"],
+            )
+
+        assert exc_info.value.details == {
+            "order_id": order.pk,
+            "payment_id": competing_payment.pk,
+        }
+
+        # A failed statement must have rolled back to the repository savepoint,
+        # not marked this enclosing transaction as broken.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            assert cursor.fetchone() == (1,)
+
+    competing_payment.refresh_from_db()
+    assert competing_payment.status == PaymentStatusType.PENDING
+    success_payment.refresh_from_db()
+    assert success_payment.status == PaymentStatusType.SUCCESS
