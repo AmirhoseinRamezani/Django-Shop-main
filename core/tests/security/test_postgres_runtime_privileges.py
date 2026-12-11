@@ -25,11 +25,14 @@ MIGRATOR_ROLE = "django_migrator"
 def _security_runtime_connection():
     """Connect to an isolated PostgreSQL security DB using the runtime secret."""
     settings = connection.settings_dict
-    password = os.environ.get("PGDB_PASSWORD")
+    password = os.environ.get("PGDB_RUNTIME_PASSWORD")
     if password is None:
-        password_file = os.environ.get("PGDB_PASSWORD_FILE")
+        password_file = os.environ.get("PGDB_RUNTIME_PASSWORD_FILE")
         if not password_file:
-            raise RuntimeError("PGDB_PASSWORD or PGDB_PASSWORD_FILE is required for J-03 tests.")
+            raise RuntimeError(
+                "PGDB_RUNTIME_PASSWORD or PGDB_RUNTIME_PASSWORD_FILE "
+                "is required for J-03 tests."
+            )
         password = Path(password_file).read_text(encoding="utf-8").rstrip("\r\n")
 
     connection_options = {
@@ -37,7 +40,7 @@ def _security_runtime_connection():
             "PGDB_SECURITY_TEST_NAME",
             f"security_{os.environ['PGDB_NAME']}",
         ),
-        "user": os.environ["PGDB_USER"],
+        "user": os.environ.get("PGDB_RUNTIME_USER", RUNTIME_ROLE),
         "password": password,
         "host": os.environ.get("PGDB_HOST", settings.get("HOST", "db")),
         "port": int(os.environ.get("PGDB_PORT", settings.get("PORT", 5432))),
@@ -51,7 +54,12 @@ def _security_runtime_connection():
     return psycopg.connect(**connection_options)
 
 
-def _assert_security_statement_denied(sql, params=None) -> None:
+def _assert_security_statement_denied(
+    sql,
+    params=None,
+    *,
+    allowed_sqlstates=("42501",),
+) -> None:
     # DDL and role changes are transactional in PostgreSQL. Always rollback,
     # including the unexpected-success branch, so the isolated security DB is unchanged.
     with _security_runtime_connection() as conn:
@@ -59,9 +67,10 @@ def _assert_security_statement_denied(sql, params=None) -> None:
             conn.execute(sql, params or ())
         except psycopg.Error as exc:
             conn.rollback()
-            if exc.sqlstate != "42501":
+            if exc.sqlstate not in allowed_sqlstates:
                 pytest.fail(
-                    f"Expected insufficient_privilege (42501), got {exc.sqlstate}: {sql}"
+                    "Expected a denied privileged statement with SQLSTATE "
+                    f"in {allowed_sqlstates}, got {exc.sqlstate}: {sql}"
                 )
             return
         conn.rollback()
@@ -659,7 +668,12 @@ def test_runtime_cannot_change_sequence_ownership():
         sql.Identifier(schema_name),
         sql.Identifier(bare_name),
     )
-    _assert_security_statement_denied(statement)
+    # PostgreSQL may reject changing ownership of a table-owned sequence
+    # with feature_not_supported (0A000) before evaluating role privileges.
+    _assert_security_statement_denied(
+        statement,
+        allowed_sqlstates=("42501", "0A000"),
+    )
     drop_statement = sql.SQL("DROP SEQUENCE {}.{} CASCADE").format(
         sql.Identifier(schema_name),
         sql.Identifier(bare_name),

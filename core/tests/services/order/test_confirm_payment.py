@@ -266,6 +266,9 @@ class TestConfirmOrderPayment:
         from payment.exceptions import DuplicateSuccessfulPaymentError
 
         class _FakeQS:
+            def select_for_update(self): return self
+            def order_by(self, *args, **kwargs): return self
+            def __getitem__(self, item): return [success_payment]
             def exclude(self, **kw): return self
             def exists(self): return True
 
@@ -713,11 +716,9 @@ class TestMultiplePayments:
         mocker,
     ):
         InventoryService.reserve(order)
-        successful_for_order = mocker.patch(
-            "order.services.confirm_payment.PaymentRepository.successful_for_order",
-            side_effect=AssertionError(
-                "explicit payment confirmation must not discover a payment by order"
-            ),
+        get_for_update = mocker.patch(
+            "order.services.confirm_payment.PaymentRepository.get_for_update",
+            wraps=PaymentRepository.get_for_update,
         )
 
         confirm_order_payment(
@@ -725,7 +726,7 @@ class TestMultiplePayments:
             payment_id=success_payment.id,
         )
 
-        successful_for_order.assert_not_called()
+        get_for_update.assert_called_once_with(success_payment.id)
         success_payment.refresh_from_db()
 
         assert success_payment.is_consumed is True
@@ -737,16 +738,12 @@ class TestMultiplePayments:
         payment_factory,
     ):
         InventoryService.reserve(order)
+        # A second SUCCESS payment for the same Order is forbidden by the
+        # database invariant. A non-successful sibling still proves that an
+        # explicit id does not accidentally select another Payment.
         another = payment_factory(
             order=order,
-            status=PaymentStatusType.SUCCESS,
-        )
-
-        _make_success_attempt(
-            another,
-            authority_id="AUTH-ANOTHER",
-            gateway_reference="REF-ANOTHER",
-            gateway_transaction_id="TXN-ANOTHER",
+            status=PaymentStatusType.FAILED,
         )
 
         confirm_order_payment(
@@ -912,15 +909,16 @@ class TestMultiplePayments:
     def test_confirmation_does_not_use_attempt_from_another_payment(
         self,
         order,
+        order_factory,
         payment_factory,
     ):
         payment = payment_factory(
             order=order,
             status=PaymentStatusType.SUCCESS,
         )
-
+        unrelated_order = order_factory()
         unrelated_payment = payment_factory(
-            order=order,
+            order=unrelated_order,
             status=PaymentStatusType.SUCCESS,
         )
 
@@ -982,6 +980,7 @@ class TestMultiplePayments:
     def test_successful_attempt_for_other_payment_cannot_authorize_target(
         self,
         order,
+        order_factory,
         payment_factory,
     ):
         target = payment_factory(
@@ -989,8 +988,9 @@ class TestMultiplePayments:
             status=PaymentStatusType.SUCCESS,
         )
 
+        other_order = order_factory()
         other = payment_factory(
-            order=order,
+            order=other_order,
             status=PaymentStatusType.SUCCESS,
         )
 
@@ -1001,9 +1001,7 @@ class TestMultiplePayments:
             gateway_transaction_id="TXN-OTHER",
         )
 
-        with pytest.raises(
-            ValidationError,
-        ):
+        with pytest.raises(ValidationError):
             confirm_order_payment(
                 order.id,
                 payment_id=target.id,

@@ -21,6 +21,9 @@ def test_postgresql_concurrent_success_transitions_allow_exactly_one_payment(
         pytest.skip("Requires PostgreSQL partial unique index semantics.")
 
     winner_candidate = payment
+    winner_candidate.fail()
+    PaymentRepository.save(winner_candidate, update_fields=["status"])
+
     loser_candidate = PaymentFactory(
         order=order,
         status=PaymentStatusType.FAILED,
@@ -35,7 +38,10 @@ def test_postgresql_concurrent_success_transitions_allow_exactly_one_payment(
         try:
             close_old_connections()
             candidate = PaymentRepository.get(payment_id)
-            candidate.succeed()
+            # This test isolates the SUCCESS partial-unique-index race.
+            # Two PENDING rows cannot coexist because the independent
+            # pending-payment constraint forbids them.
+            candidate.status = PaymentStatusType.SUCCESS
             barrier.wait(timeout=15)
             PaymentRepository.save(candidate, update_fields=["status"])
             result = "success"

@@ -171,6 +171,29 @@ DATABASES = {
     }
 }
 
+# ============================================================
+# Test database isolation
+# ============================================================
+#
+# Production runtime role (django_runtime) is intentionally
+# forbidden from CREATE DATABASE and DDL (J-03). pytest-django
+# therefore cannot use it to build/destroy the test database.
+#
+# For tests only, the migrator role creates and destroys the
+# test database. The runtime role is still used by the
+# application under test for DML assertions. Production
+# settings are never affected by this block.
+#
+# The test database name is derived from the production name
+# with the conventional "test_" prefix. Override with
+# TEST_DB_NAME if needed.
+TEST_DB_NAME = config(
+    "TEST_DB_NAME",
+    default=f"test_{DATABASES['default']['NAME']}",
+)
+DATABASES["default"]["TEST"] = {
+    "NAME": TEST_DB_NAME,
+}
 
 # Password validation
 # https://docs.djangoproject.com/en/4.2/ref/settings/#auth-password-validators

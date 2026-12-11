@@ -85,5 +85,31 @@ services:
       ServerOptions__HostName: smtp4dev
     restart: always
 
+  test:
+    <<: *django-common
+    env_file: []
+    container_name: backend-test
+    command: pytest
+    profiles: [test]
+    environment:
+      TESTING: "1"
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      # The test database is pre-created by the bootstrap role and owned
+      # by django_migrator. pytest uses --reuse-db, so the migrator does
+      # not need CREATEDB; it only runs migrations inside the test DB.
+      # J-03 security probes connect separately as django_runtime.
+      PGDB_NAME: ${PGDB_NAME:?Set PGDB_NAME in the project .env}
+      PGDB_USER: django_migrator
+      PGDB_PASSWORD: ${DJANGO_MIGRATOR_PASSWORD:?Set DJANGO_MIGRATOR_PASSWORD in the project .env}
+      PGDB_HOST: db
+      PGDB_PORT: "5432"
+      PGDB_SSLMODE: ${PGDB_SSLMODE:-prefer}
+      PGDB_RUNTIME_ROLE: django_runtime
+      PGDB_RUNTIME_USER: django_runtime
+      PGDB_RUNTIME_PASSWORD: ${DJANGO_RUNTIME_PASSWORD:?Set DJANGO_RUNTIME_PASSWORD in the project .env}
+    restart: "no"
 volumes:
   smtp4dev-data:
