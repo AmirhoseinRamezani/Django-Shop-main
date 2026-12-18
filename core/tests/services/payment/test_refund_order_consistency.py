@@ -152,6 +152,84 @@ class TestRefundOrderConsistency:
         assert payment.refunds.count() == 1
         gateway.assert_called_once()
 
+    def test_failed_full_refund_replay_keeps_original_amount_after_later_partial_refund(
+        self,
+        admin_user,
+    ):
+        payment = make_refundable_payment()
+
+        rejected_result = GatewayRefundResult(
+            success=False,
+            gateway=PaymentGateway.ZARINPAL,
+            response_code="-1",
+            message="Rejected",
+        )
+
+        with patch(
+            "payment.services.refund.GatewayService.refund",
+            side_effect=(
+                successful_gateway_result("BEFORE-FULL-REFUND"),
+                rejected_result,
+                successful_gateway_result("AFTER-FAILED-FULL-REFUND"),
+            ),
+        ) as gateway:
+            initial_partial = RefundService.refund(
+                payment_id=payment.pk,
+                amount=Decimal("300000"),
+                idempotency_key="full-replay-initial-partial",
+                reason="customer_request",
+                actor=admin_user,
+            )
+
+            failed_full = RefundService.refund_order(
+                order_id=payment.order_id,
+                payment_id=payment.pk,
+                actor=admin_user,
+                idempotency_key="failed-full-refund-replay",
+            )
+
+            later_partial = RefundService.refund(
+                payment_id=payment.pk,
+                amount=Decimal("200000"),
+                idempotency_key="full-replay-later-partial",
+                reason="customer_request",
+                actor=admin_user,
+            )
+
+            replayed = RefundService.refund_order(
+                order_id=payment.order_id,
+                payment_id=payment.pk,
+                actor=admin_user,
+                idempotency_key="failed-full-refund-replay",
+            )
+
+        initial_partial.refresh_from_db()
+        failed_full.refresh_from_db()
+        later_partial.refresh_from_db()
+        replayed.refresh_from_db()
+        payment.refresh_from_db()
+        payment.order.refresh_from_db()
+
+        assert initial_partial.status == RefundStatus.SUCCESS
+        assert failed_full.status == RefundStatus.FAILED
+        assert failed_full.amount == Decimal("700000")
+        assert later_partial.status == RefundStatus.SUCCESS
+
+        # A replay resolves the immutable original operation. Later
+        # financial activity must not rewrite its original amount.
+        assert replayed.pk == failed_full.pk
+        assert replayed.amount == Decimal("700000")
+        assert replayed.status == RefundStatus.FAILED
+
+        assert payment.refunds.count() == 3
+        assert payment.refunds.filter(
+            status=RefundStatus.SUCCESS,
+        ).aggregate(total=Sum("amount"))["total"] == Decimal("500000")
+        assert payment.is_refunded is False
+        assert payment.order.status == OrderStatusType.paid
+        assert gateway.call_count == 3
+
+
     def test_refund_order_rejects_key_owned_by_another_payment(
         self,
         admin_user,
