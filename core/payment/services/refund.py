@@ -358,15 +358,10 @@ class RefundService:
                 normalized_key,
             )
             if existing is not None:
-                reserved_without_existing = (
-                    RefundRepository.reserved_amount_for_payment(
-                        payment.pk,
-                        exclude_refund_id=existing.pk,
-                    )
-                )
-                requested_full_amount = (
-                    payment.amount - reserved_without_existing
-                )
+                # A replay resolves the immutable original operation. Do not
+                # recalculate its amount from the current refundable balance:
+                # later refunds must not change the identity of this request.
+                requested_full_amount = existing.amount
                 cls._validate_idempotent_request(
                     refund=existing,
                     payment=payment,
