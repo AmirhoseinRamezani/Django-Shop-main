@@ -172,6 +172,8 @@ class RefundService:
                     refund=existing,
                     payment=payment,
                     amount=normalized_amount,
+                    reason=reason,
+                    reason_detail=reason_detail,
                     operation_type=_operation_type,
                 )
                 return existing
@@ -366,6 +368,8 @@ class RefundService:
                     refund=existing,
                     payment=payment,
                     amount=requested_full_amount,
+                    reason="customer_request",
+                    reason_detail="",
                     operation_type="full",
                 )
                 return existing
@@ -786,6 +790,8 @@ class RefundService:
         refund: Refund,
         payment,
         amount: Decimal,
+        reason,
+        reason_detail: str,
         operation_type: str = "amount",
     ) -> None:
         """
@@ -827,6 +833,16 @@ class RefundService:
                     "Refund idempotency key was already used with "
                     "a different refund currency."
                 ),
+            )
+
+        if refund.reason != reason:
+            raise PaymentInvariantViolation(
+                "Refund idempotency key was already used with a different reason."
+            )
+
+        if refund.reason_detail != reason_detail:
+            raise PaymentInvariantViolation(
+                "Refund idempotency key was already used with a different reason detail."
             )
 
     # ============================

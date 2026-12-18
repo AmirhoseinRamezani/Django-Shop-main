@@ -149,6 +149,66 @@ def test_c2_same_key_different_amount_does_not_mutate_original_refund(admin_user
     gateway.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("original_reason", "original_detail", "replay_reason", "replay_detail"),
+    [
+        ("customer_request", "", "admin", ""),
+        ("customer_request", "original context", "customer_request", "changed context"),
+    ],
+    ids=("different-reason", "different-reason-detail"),
+)
+def test_same_key_cannot_be_reused_with_different_immutable_request_identity(
+    admin_user,
+    original_reason,
+    original_detail,
+    replay_reason,
+    replay_detail,
+):
+    payment = _payment()
+    with patch(
+        "payment.services.refund.GatewayService.refund",
+        return_value=_success("REF-IMMUTABLE-IDENTITY"),
+    ) as gateway:
+        original = RefundService.refund(
+            payment_id=payment.pk,
+            amount=Decimal("300000"),
+            idempotency_key="matrix-immutable-request-identity",
+            reason=original_reason,
+            reason_detail=original_detail,
+            actor=admin_user,
+        )
+        original_snapshot = (
+            original.pk,
+            original.amount,
+            original.reason,
+            original.reason_detail,
+            original.status,
+        )
+
+        with pytest.raises(PaymentInvariantViolation):
+            RefundService.refund(
+                payment_id=payment.pk,
+                amount=Decimal("300000"),
+                idempotency_key="matrix-immutable-request-identity",
+                reason=replay_reason,
+                reason_detail=replay_detail,
+                actor=admin_user,
+            )
+
+    original.refresh_from_db()
+    assert (
+        original.pk,
+        original.amount,
+        original.reason,
+        original.reason_detail,
+        original.status,
+    ) == original_snapshot
+    assert Refund.objects.filter(
+        idempotency_key="matrix-immutable-request-identity",
+    ).count() == 1
+    gateway.assert_called_once()
+
+
 def test_c3_same_key_cannot_be_reused_for_another_payment(admin_user):
     payment_a = _payment()
     payment_b = _payment()
