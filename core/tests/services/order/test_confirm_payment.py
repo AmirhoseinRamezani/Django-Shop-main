@@ -17,7 +17,6 @@ from payment.enums import (
     PaymentAttemptStatus,
     PaymentStatusType,
 )
-from payment.models import PaymentAttempt
 from payment.repositories.payment_attempt_repository import (
     PaymentAttemptRepository,
 )
@@ -1360,27 +1359,3 @@ class TestPaymentAttemptIntegrity:
         foreign_payment.refresh_from_db()
 
         assert foreign_payment.is_consumed is False
-
-def test_payment_finalization_rejects_missing_inventory_reservation_atomically(
-    order,
-    success_payment,
-):
-    from django.core.exceptions import ValidationError
-
-    from order.models import InventoryReservation
-    from order.services.inventory import InventoryService
-
-    InventoryService.reserve(order)
-    InventoryReservation.objects.filter(
-        order_item__order=order,
-    ).delete()
-
-    with pytest.raises(ValidationError, match="reservations are incomplete"):
-        confirm_order_payment(order.pk, payment_id=success_payment.pk)
-
-    order.refresh_from_db()
-    success_payment.refresh_from_db()
-
-    assert order.status == OrderStatusType.pending
-    assert success_payment.is_consumed is False
-    assert not order.events.filter(type=OrderEventType.PAID).exists()

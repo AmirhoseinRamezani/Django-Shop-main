@@ -52,9 +52,11 @@ class TestConcurrentConfirmPayment:
 
         for thread in threads:
             thread.start()
-
         for thread in threads:
             thread.join(timeout=20)
+
+        close_old_connections()
+        connections.close_all()
 
         assert all(not thread.is_alive() for thread in threads), (
             "Concurrent confirmation worker did not terminate."

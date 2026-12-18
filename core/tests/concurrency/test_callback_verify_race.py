@@ -143,6 +143,10 @@ def test_verify_and_callback_race_produces_one_canonical_finalization(
         t.start()
     for t in threads:
         t.join(timeout=60)
+    # Ensure no worker connection lingers before teardown; otherwise the
+    # next flush() can deadlock on AccessExclusiveLock.
+    close_old_connections()
+    connections.close_all()
 
     # ---------- Assert ----------
     assert all(not t.is_alive() for t in threads), "Workers deadlocked."
