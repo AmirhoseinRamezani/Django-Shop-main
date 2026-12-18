@@ -3,6 +3,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 
+from tests.concurrency._helpers import run_concurrently
+
 
 class ConcurrentRunner:
     """Run targets concurrently and fail the test if any worker fails."""
@@ -15,28 +17,15 @@ class ConcurrentRunner:
         if not targets:
             return
 
-        barrier = threading.Barrier(len(targets))
-        threads = [
-            threading.Thread(
-                target=self._safe,
-                args=(target, barrier),
-            )
-            for target in targets
-        ]
-
-        for thread in threads:
-            thread.start()
-
-        for thread in threads:
-            thread.join()
-
-        if self.errors:
+        errors = run_concurrently(*targets)
+        if errors:
+            self.errors = errors
             details = "\n".join(
                 f"{type(error).__name__}: {error}"
-                for error in self.errors
+                for error in errors
             )
             raise AssertionError(
-                f"{len(self.errors)} concurrent worker(s) failed:\n{details}"
+                f"{len(errors)} concurrent worker(s) failed:\n{details}"
             )
 
     def _safe(

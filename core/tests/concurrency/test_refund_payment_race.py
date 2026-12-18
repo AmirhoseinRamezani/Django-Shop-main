@@ -16,6 +16,7 @@ from payment.services.callback import verify_callback
 from payment.services.refund import RefundService
 from payment.services.verify import verify_payment
 from tests.factories.payment import PaymentAttemptFactory, PaymentFactory
+from django.db import close_old_connections, connections
 
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -84,6 +85,10 @@ def test_refund_cannot_start_while_callback_verification_is_in_flight(admin_user
 
         release_gateway.set()
         thread.join(timeout=10)
+
+    # Close main thread connections before teardown flush.
+    close_old_connections()
+    connections.close_all()
 
     assert not thread.is_alive()
     assert callback_errors == []

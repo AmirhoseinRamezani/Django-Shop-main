@@ -159,6 +159,10 @@ def test_cancellation_and_confirmation_serialize_on_order_lock(
     assert not winner_thread.is_alive(), "winner worker did not finish"
     assert not loser_thread.is_alive(), "loser worker did not finish"
 
+    # NEW: close main thread connections before pytest-django flush.
+    close_old_connections()
+    connections.close_all()
+
     results = dict(outcomes.get_nowait() for _ in range(2))
     assert set(results) == {"confirm", "cancel"}
 
