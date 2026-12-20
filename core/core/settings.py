@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     # 'pytest_django',
     
     'events',
+    'idempotency',
     'website',
     'dashboard',
     'accounts',
