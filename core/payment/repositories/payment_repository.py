@@ -75,7 +75,18 @@ class PaymentRepository(
         - reconciliation
         - duplicate callback handling
 
-    Canonical lock order when multiple Payment Core records are involved:
+    When a workflow also locks its owning Order, the cross-aggregate
+    hierarchy is strict:
+
+        Order
+            ->
+        Payment
+            ->
+        PaymentAttempt
+            ->
+        Refund
+
+    A workflow that does not lock Order may use the Payment Core subgraph:
 
         Payment
             ->
@@ -83,7 +94,10 @@ class PaymentRepository(
             ->
         Refund
 
-    The repository never implicitly locks child records.
+    Never acquire an Order row after acquiring its Payment row in the same
+    transaction. Resolve the immutable order_id first, lock Order, then
+    re-read and lock Payment. The repository never implicitly locks child
+    records.
 
     Optimistic concurrency
     ----------------------

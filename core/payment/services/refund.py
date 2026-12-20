@@ -58,14 +58,21 @@ class RefundService:
 
     Concurrency contract
     --------------------
-    The Payment row is the canonical synchronization point.
+    The owning Order is the first cross-aggregate lock; Payment is the
+    canonical financial synchronization point. The lock hierarchy is:
+
+        Order -> Payment -> PaymentAttempt -> Refund
+
+    Individual paths may stop at an earlier node when they do not need a
+    later record. They must never acquire an earlier node after a later one.
 
     Refund reservation is committed before gateway execution. Gateway I/O
-    never runs while the Payment row is locked.
+    never runs while database row locks are held.
 
-        Phase A: lock Payment -> authorize -> create PENDING Refund -> commit
-        Phase B: execute gateway
-        Phase C: lock Payment + exact Refund -> finalize -> commit
+        Phase A: lock Order -> Payment -> [PaymentAttempt] -> reserve Refund
+                 -> commit
+        Phase B: execute gateway outside the transaction
+        Phase C: lock Order -> Payment -> exact Refund -> finalize -> commit
 
     Gateway outcome contract
     ------------------------
