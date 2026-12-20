@@ -255,6 +255,7 @@ class RefundService:
                 if acquisition.state is AcquisitionState.SUCCEEDED:
                     replay = cls._resolve_kernel_refund(
                         acquisition=acquisition,
+                        idempotency_key=normalized_key,
                         payment=payment,
                         amount=normalized_amount,
                         reason=reason,
@@ -263,9 +264,13 @@ class RefundService:
                     )
                     return replay
 
-                # An IN_PROGRESS/expired/FAILED claim without a corresponding
-                # Refund reservation is not safe evidence that gateway I/O
-                # did not occur. Never take over or execute it automatically.
+                if acquisition.state is AcquisitionState.FAILED:
+                    raise PaymentRefundAmountInvalidError(
+                        "Refund idempotency key was already used for a failed refund operation."
+                    )
+
+                # IN_PROGRESS and LEASE_EXPIRED are not evidence that gateway
+                # I/O did not occur. Never take over or execute them automatically.
                 raise PaymentInvariantViolation(
                     "Refund idempotency claim is unresolved; manual reconciliation is required."
                 )
@@ -854,9 +859,17 @@ class RefundService:
     ):
         """Claim the legacy globally-unique Refund key in the kernel.
 
-        Refund.idempotency_key is globally unique today. A fixed logical
-        owner preserves that cross-Payment contract while the fingerprint
-        binds the key to the complete immutable refund command.
+        Refund.idempotency_key is globally unique at the database level.
+        The kernel owner (owner_type='refund', owner_id='global') mirrors
+        that contract. Any future change to per-Payment owner scoping MUST
+        also change the Refund.idempotency_key uniqueness constraint;
+        otherwise the kernel and the Refund table disagree about key scope.
+
+        The caller performs the legacy Refund lookup before acquiring a
+        kernel claim. This preserves the established cross-Payment and
+        operation-specific exception contract. A fingerprint mismatch at
+        kernel acquisition is therefore an orphan-claim/integrity edge case,
+        not the normal path for a reused Refund key.
         """
         fingerprint_payload = {
             "payment_id": str(payment.pk),
