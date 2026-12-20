@@ -31,7 +31,6 @@ The hierarchy is a partial order: a workflow may stop at any node it does not ne
 
 The following edges represent supported acquisition order. They are not a requirement that every transaction lock every node.
 
-```text
 Existing Order
   |
   +--> Payment
@@ -51,7 +50,6 @@ Existing Order
   +--> Payment(s) --> PaymentAttempt(s) --> Coupon
                                       --> CouponReservation
                                       --> CouponReservationReconciliation
-```
 
 The coupon branch is intentionally shown with two valid shapes:
 
@@ -64,15 +62,13 @@ The inventory branch does not require a Payment lock for ordinary reservation, r
 
 Some provider-result persistence and verification phases use:
 
-```text
 Payment -> PaymentAttempt
-```
 
 These are isolated transactions that persist or validate a payment/attempt snapshot. They must not acquire `Order` later in the same transaction. Any subsequent Order state transition or payment consumption runs in a separate transaction and reacquires locks in the canonical order:
 
-```text
+
 Order -> Payment -> PaymentAttempt
-```
+
 
 This separation is deliberate; it is not permission to acquire `Order` after `Payment` in a single transaction.
 
@@ -88,9 +84,7 @@ This is a constrained creation-time exception, not a reusable alternative hierar
 
 For phases that reserve or persist an attempt against an existing Order:
 
-```text
 Order -> Payment -> PaymentAttempt
-```
 
 Resolve the immutable `order_id` from an unlocked reference read if necessary, lock the Order, then re-read and lock Payment and Attempt. Do not trust a stale ORM instance after waiting for a lock.
 
@@ -100,9 +94,7 @@ Gateway initiation is split into database phases. Persist the local attempt stat
 
 Provider verification/result persistence may use the child-only `Payment -> PaymentAttempt` subgraph described in §3.1. Canonical Order finalization must use:
 
-```text
 Order -> Payment -> PaymentAttempt
-```
 
 `confirm_order_payment()` is the canonical consumption/finalization boundary. It locks Order before Payment and the successful Attempt, validates ownership and state, and performs Order state/event changes in the same database transaction. Do not introduce a second finalization path that bypasses this boundary.
 
@@ -112,15 +104,11 @@ The database uniqueness constraint for one successful Payment per Order and Paym
 
 Refund workflows that require the successful Attempt use:
 
-```text
 Order -> Payment -> PaymentAttempt -> Refund
-```
 
 A workflow that does not need to lock an Attempt may use:
 
-```text
 Order -> Payment -> Refund
-```
 
 A Refund reference may be read without a row lock to discover its immutable `payment_id`; then resolve the Order identity, lock Order, re-read/lock Payment, and finally lock the Refund. Never lock Refund first and then acquire Payment or Order in the same transaction.
 
@@ -128,13 +116,112 @@ The refund workflow reserves a durable Refund operation in a database transactio
 
 Refund recovery/advisory locks are coordination primitives, not permission to reverse the row-lock order. If a recovery transaction also touches Order or Payment, it must follow the same root-first row-lock rules.
 
+### 4.3.1 Refund idempotency kernel contract
+
+The refund workflow uses a kernel idempotency claim in addition to the
+legacy `Refund.idempotency_key` uniqueness constraint. The kernel claim
+serializes concurrent refund commands that share the same logical
+identity and preserves a stable replay contract across retries, process
+crashes, and recovery workers.
+
+#### Scope and ownership
+
+- Kernel scope: `refund.create`.
+- Kernel owner: `owner_type='refund'`, `owner_id='global'`.
+- The kernel fingerprint is bound to the complete immutable refund
+  command, not only to `payment_id` or `idempotency_key`.
+
+#### Fingerprint v1
+
+The kernel request fingerprint (v1) includes:
+
+- `payment_id`
+- `amount`
+- `currency`
+- `reason`
+- `reason_detail`
+- `operation_type`
+
+Any change to this fingerprint payload is a breaking change to the
+idempotency contract and requires a version bump and an ADR update.
+Fingerprint mismatch at kernel acquisition is an integrity edge case
+(orphan claim or schema disagreement), not the normal path for a reused
+refund key.
+
+#### Replay resolution order
+
+For a refund command, the kernel resolves replay in this exact order:
+
+1. Legacy `Refund` lookup by `idempotency_key` (under the canonical
+   `Order -> Payment -> Refund` lock path).
+2. Kernel `SUCCEEDED` state for the same `(scope, owner, key)` and
+   matching fingerprint.
+3. Kernel `FAILED` state.
+4. Kernel `IN_PROGRESS` or `LEASE_EXPIRED` state.
+5. Kernel `ACQUIRED` (new claim).
+
+The legacy `Refund` lookup intentionally precedes kernel acquisition.
+This preserves the established cross-Payment and operation-specific
+exception contract: reusing a key belonging to another Payment, or for
+a different `operation_type`, fails with the legacy domain exception
+before any kernel claim is attempted.
+
+#### Kernel state semantics
+
+- `SUCCEEDED` represents **durable command acceptance and PENDING
+  `Refund` reservation**, not financial refund success. A replay in
+  this state returns the persisted `Refund` without re-executing
+  gateway I/O or mutating the kernel record.
+- `FAILED` represents a terminal, non-recoverable kernel-level failure
+  of the refund command (for example, a definitive rejection that the
+  kernel has recorded). A replay in this state fails closed with
+  `PaymentRefundAmountInvalidError` and must not call the gateway.
+- `IN_PROGRESS` and `LEASE_EXPIRED` are **not** evidence that gateway
+  I/O did not occur. A replay in either state fails closed with
+  `PaymentInvariantViolation` and requires manual reconciliation. It
+  must never be taken over automatically, re-executed, or converted
+  into a failure decision.
+
+#### Gateway I/O boundary
+
+Gateway I/O for refunds remains **outside** database transactions and
+outside the kernel claim transaction. The kernel claim is acquired in a
+short database transaction; the gateway call runs after that transaction
+commits; the refund finalization runs in a later transaction rooted at
+`Order`. No network request may run while the kernel claim, `Order`,
+`Payment`, `PaymentAttempt`, or `Refund` row locks are held.
+
+#### Cross-aggregate key uniqueness
+
+`Refund.idempotency_key` is **globally unique at the database level**.
+The kernel owner (`owner_type='refund'`, `owner_id='global'`) mirrors
+that contract; the kernel scope is intentionally global, not
+per-Payment.
+
+Any future change to per-Payment kernel owner scoping **must also
+change the `Refund.idempotency_key` uniqueness constraint**. If the
+kernel and the `Refund` table disagree about key scope, a key could be
+claimed under one Payment in the kernel while remaining reserved
+globally in the `Refund` table (or vice versa), producing split-brain
+idempotency behavior that violates both the kernel contract and the
+established cross-Payment exception contract.
+
+#### Interaction with the lock hierarchy
+
+The refund idempotency kernel does not introduce a new row-lock order.
+The kernel claim is acquired during the refund reservation phase, which
+follows the canonical `Order -> Payment -> PaymentAttempt -> Refund`
+(or `Order -> Payment -> Refund` when no attempt lock is required)
+hierarchy defined in §4.3. The kernel record itself is not a
+`Payment`/`Order`/`Refund` row lock and must not be relied upon to
+serialize those aggregates. Kernel-level serialization applies only to
+refund commands that share the same `(scope, owner, key)` identity.
+
 ### 4.4 Inventory reservation lifecycle
 
 For an existing Order:
 
-```text
 Order -> InventoryReservation(s) -> Product(s)
-```
 
 Lock reservation rows in deterministic order by `(order_item_id, pk)` or the more specific stable owner/product ordering used by the operation. Lock all affected Product rows in ascending `pk` order. Do not lock Product first and later acquire an existing Order in the same transaction.
 
@@ -144,17 +231,13 @@ Reservation creation, restoration, and consumption must remain idempotent under 
 
 Checkout reservation for an existing Order follows:
 
-```text
 Order -> Coupon -> CouponReservation
-```
 
 Payment-aware coupon reconciliation follows:
 
-```text
 Order -> Payment(s) [ascending pk]
       -> PaymentAttempt(s) [deterministic attempt order]
       -> Coupon -> CouponReservation -> CouponReservationReconciliation
-```
 
 The Order lock serializes lifecycle decisions. Payment and Attempt rows are locked before deciding whether an unresolved provider outcome prevents release. Coupon capacity and reservation/reconciliation rows are then locked in the order above. Do not release coupon capacity while a payment outcome remains unresolved.
 
@@ -212,6 +295,14 @@ The following are prohibited unless a new ADR explicitly changes this contract:
 - Treating application-level existence checks as a replacement for unique constraints.
 - Depending on unspecified QuerySet ordering for multi-row locks.
 - Starting a second canonical payment-finalization path outside `confirm_order_payment()`.
+- Reusing a refund idempotency key for a different `operation_type`,
+  different `amount`, different `currency`, or a different `Payment`
+  without going through the kernel's replay resolution order
+  (§4.3.1). The legacy `Refund` lookup and kernel replay contract are
+  the only valid paths for key reuse.
+- Taking over an `IN_PROGRESS` or `LEASE_EXPIRED` refund kernel claim
+  automatically, or converting it into a failure decision, without
+  manual reconciliation.
 
 ## 9. Required review checklist for new workflows
 
@@ -225,6 +316,12 @@ Any change that adds or changes row locking must answer all of the following in 
 6. What happens when the provider outcome is unknown?
 7. Which database constraints and idempotency checks remain authoritative under concurrent requests?
 8. Is the path covered by a concurrency regression test that exercises the competing transaction(s)?
+9. Does the workflow acquire or replay a refund idempotency kernel
+   claim? If so, does it follow the replay resolution order in §4.3.1
+   and leave gateway I/O outside all row locks?
+10. Does the workflow preserve the cross-Payment `Refund.idempotency_key`
+    uniqueness contract, or does it explicitly change the kernel owner
+    scope and the database uniqueness constraint together?
 
 If a workflow must acquire two branches not ordered by this ADR, do not guess an order. Document the complete combined path, analyze deadlock cycles, add concurrency tests, and amend this ADR before merging.
 
@@ -235,7 +332,9 @@ The current implementation points relevant to this contract include:
 - `order/services/confirm_payment.py` — canonical Order-first payment consumption/finalization.
 - `payment/services/services.py` — payment initiation phases and result persistence.
 - `payment/services/verify.py` — isolated Payment/Attempt verification phases and separate Order-rooted finalization.
-- `payment/services/refund.py` — Order/Payment-rooted refund reservation and finalization phases.
+- `payment/services/refund.py` — Order/Payment-rooted refund reservation
+  and finalization phases, including the refund idempotency kernel
+  acquisition and replay resolution (§4.3.1).
 - `order/services/inventory.py` — Order, reservation, and Product lock ordering.
 - `order/services/coupon.py` — Order-rooted coupon reservation and payment-aware reconciliation.
 - `order/services/order.py` — checkout creation-time CartItem/Product lock exception.
@@ -258,3 +357,16 @@ These references are implementation guidance, not a substitute for re-auditing a
 - The checkout creation exception requires careful containment and must not spread to existing-Order workflows.
 - This ADR does not prove that every code path in the repository has been exhaustively audited; implementation references and tests must evolve with the code.
 - The OutboxEvent model/schema and delivery guarantees require separate verification because this ADR intentionally does not claim uniqueness or stable event identity.
+
+### Refund idempotency kernel
+
+- Kernel state (`SUCCEEDED`, `FAILED`, `IN_PROGRESS`, `LEASE_EXPIRED`)
+  and the legacy `Refund` row are independent durability records. They
+  must be reconciled consistently; a kernel `SUCCEEDED` replay relies on
+  the persisted `Refund` row for financial truth.
+- The kernel fingerprint is versioned. A schema change that alters any
+  fingerprint field requires a version bump and an ADR update, not a
+  silent fingerprint change.
+- Manual reconciliation is mandatory for `IN_PROGRESS` and
+  `LEASE_EXPIRED` kernel claims. Automatic takeover is explicitly
+  prohibited because the provider outcome is unknown.
