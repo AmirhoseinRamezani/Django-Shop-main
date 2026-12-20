@@ -1,10 +1,16 @@
 # core/payment/services/refund.py
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
 from django.db import transaction
+
+from idempotency.exceptions import IdempotencyKeyReuseError
+from idempotency.services import AcquisitionState, IdempotencyService
 
 from payment.enums import Currency, RefundStatus
 from order.models import OrderModel
@@ -102,6 +108,12 @@ class RefundService:
 
     intentionally do not belong here yet.
     """
+
+    IDEMPOTENCY_SCOPE = "refund.create"
+    IDEMPOTENCY_OWNER_TYPE = "refund"
+    IDEMPOTENCY_OWNER_ID = "global"
+    IDEMPOTENCY_FINGERPRINT_VERSION = 1
+    IDEMPOTENCY_LEASE_TTL = timedelta(minutes=5)
 
     @classmethod
     def refund(
@@ -230,6 +242,34 @@ class RefundService:
                 remaining_refundable=remaining_refundable,
             )
 
+            acquisition = cls._acquire_refund_idempotency(
+                idempotency_key=normalized_key,
+                payment=payment,
+                amount=normalized_amount,
+                reason=reason,
+                reason_detail=reason_detail,
+                operation_type=_operation_type,
+            )
+
+            if acquisition.state is not AcquisitionState.ACQUIRED:
+                if acquisition.state is AcquisitionState.SUCCEEDED:
+                    replay = cls._resolve_kernel_refund(
+                        acquisition=acquisition,
+                        payment=payment,
+                        amount=normalized_amount,
+                        reason=reason,
+                        reason_detail=reason_detail,
+                        operation_type=_operation_type,
+                    )
+                    return replay
+
+                # An IN_PROGRESS/expired/FAILED claim without a corresponding
+                # Refund reservation is not safe evidence that gateway I/O
+                # did not occur. Never take over or execute it automatically.
+                raise PaymentInvariantViolation(
+                    "Refund idempotency claim is unresolved; manual reconciliation is required."
+                )
+
             refund = RefundRepository.create(
                 payment=payment,
                 amount=normalized_amount,
@@ -255,6 +295,16 @@ class RefundService:
                     "user_agent",
                     "meta",
                 ),
+            )
+
+            # Kernel SUCCEEDED means the command was durably accepted and its
+            # PENDING Refund reservation committed in this same transaction.
+            # It does not represent financial refund success.
+            IdempotencyService.complete_success(
+                record_id=acquisition.record_id,
+                lease_token=acquisition.lease_token,
+                result_type="refund",
+                result_id=str(refund.pk),
             )
 
         try:
@@ -790,6 +840,92 @@ class RefundService:
     # ============================
     # IDEMPOTENCY
     # ============================
+
+    @classmethod
+    def _acquire_refund_idempotency(
+        cls,
+        *,
+        idempotency_key: str,
+        payment,
+        amount: Decimal,
+        reason,
+        reason_detail: str,
+        operation_type: str,
+    ):
+        """Claim the legacy globally-unique Refund key in the kernel.
+
+        Refund.idempotency_key is globally unique today. A fixed logical
+        owner preserves that cross-Payment contract while the fingerprint
+        binds the key to the complete immutable refund command.
+        """
+        fingerprint_payload = {
+            "payment_id": str(payment.pk),
+            "amount": format(amount, "f"),
+            "currency": str(payment.currency),
+            "reason": str(reason),
+            "reason_detail": reason_detail or "",
+            "operation_type": operation_type,
+        }
+        canonical_request = json.dumps(
+            fingerprint_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+        fingerprint = hashlib.sha256(
+            canonical_request.encode("utf-8"),
+        ).hexdigest()
+
+        try:
+            return IdempotencyService.acquire(
+                scope=cls.IDEMPOTENCY_SCOPE,
+                idempotency_key=idempotency_key,
+                owner_type=cls.IDEMPOTENCY_OWNER_TYPE,
+                owner_id=cls.IDEMPOTENCY_OWNER_ID,
+                request_fingerprint=fingerprint,
+                fingerprint_version=cls.IDEMPOTENCY_FINGERPRINT_VERSION,
+                lease_ttl=cls.IDEMPOTENCY_LEASE_TTL,
+            )
+        except IdempotencyKeyReuseError as exc:
+            raise PaymentInvariantViolation(
+                "Refund idempotency key was already used for a different request."
+            ) from exc
+
+    @classmethod
+    def _resolve_kernel_refund(
+        cls,
+        *,
+        acquisition,
+        idempotency_key: str,
+        payment,
+        amount: Decimal,
+        reason,
+        reason_detail: str,
+        operation_type: str,
+    ) -> Refund:
+        if acquisition.result_type != "refund" or not acquisition.result_id:
+            raise PaymentInvariantViolation(
+                "Succeeded refund idempotency record has no valid Refund reference."
+            )
+        try:
+            refund = RefundRepository.get(int(acquisition.result_id))
+        except (ValueError, Refund.DoesNotExist) as exc:
+            raise PaymentInvariantViolation(
+                "Succeeded refund idempotency record references a missing Refund."
+            ) from exc
+        if refund.idempotency_key != idempotency_key:
+            raise PaymentInvariantViolation(
+                "Refund idempotency result does not match its original key."
+            )
+        cls._validate_idempotent_request(
+            refund=refund,
+            payment=payment,
+            amount=amount,
+            reason=reason,
+            reason_detail=reason_detail,
+            operation_type=operation_type,
+        )
+        return refund
 
     @staticmethod
     def _validate_idempotent_request(
