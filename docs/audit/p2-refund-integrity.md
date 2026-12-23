@@ -1,11 +1,15 @@
 # P2 — Refund Financial Integrity Audit
 
-**Baseline:** `7c5cc7a909736e9a900a826a899a8ef8fe5abc0b`
-**Source snapshot:** user-supplied `7c5cc7a909736e9a900a826a899a8ef8fe5abc0b.zip`
-**Audit mode:** read-only source and test inspection
-**Status:** evidence-based draft; approval required before Step 3
+**Baseline:** `685c5e8b065e69c78dc1934ddda43b2e008bbfe0`
+**Audit source:** user-supplied documentation archive plus committed source/test
+changes through the baseline above
+**Audit mode:** source, test, commit, and user-reported PostgreSQL test-result review
+**Status:** **CLOSED — P2 acceptance criteria satisfied**
 **Production changes:** none
-**Tests added/changed:** none
+**Tests added:** `tests/concurrency/test_refund_pending_capacity.py` and
+`tests/concurrency/test_refund_order_finalization.py`
+**Schema/migration changes:** none
+**Full-suite evidence:** user-reported `1056 passed in 1673.20s (0:27:53)`
 
 > Line references below are relative to `core/`. They were read from the supplied
 > source snapshot. The archive does not contain `.git`, Docker Compose files,
@@ -21,33 +25,33 @@ while successful financial completion is computed from persisted `SUCCESS`
 Refund rows only. Gateway execution and provider inquiry occur after the
 reservation/reconciliation transaction has exited.
 
-The remaining actionable findings are **test-evidence gaps**, not proven
-production defects:
+The initial test-evidence gaps have been closed:
+1. R-5: concurrent complementary partial refunds now prove exact cumulative
+   finalization and exactly one REFUNDED OrderEvent plus matching OutboxEvent.
+2. R-6: committed PostgreSQL concurrency tests cover unknown Gateway outcomes,
+   pending-capacity reservation, inert same-key replay, exact remaining
+   capacity, and rejection beyond that capacity.
 
-1. A concurrent pair of complementary partial refunds (600,000 + 400,000)
-   has not been shown to finalize the Order and its `REFUNDED` event exactly
-   once under two distinct idempotency keys.
-2. The combination of a real unknown gateway outcome, same-key replay, and a
-   different-key capacity rejection is not covered end-to-end in one scenario.
-3. A direct Refund-versus-cancellation concurrency test is absent. Source
-   already prevents `PAID -> CANCELLED` and both paths serialize on the Order
-   row; the test would lock in this contract.
-
-The existing two-step partial-refund test already proves cumulative exact-full
-finalization. A third-step 400,000 + 400,000 + 200,000 variant would strengthen
-sequence coverage but is not evidence of a production defect and must not
-duplicate the existing test without a distinct assertion.
+No production-code, schema, migration, lock-order, Gateway contract, or refund
+idempotency change was required. The proposed Refund-versus-cancellation race
+was evaluated as supplemental R-16 and classified NOT APPLICABLE under the
+current Order transition policy; see §5.
 
 ## 2. Cross-layer review (A–J)
 
 ### A. Repository and build layer
 
-The user-provided terminal evidence identifies branch `payment`, clean working
-tree, `git diff --check` clean, and HEAD `7c5cc7a`. The user also supplied a
-full-suite result of `1053 passed` with no reported teardown errors. The ZIP
-does not include `.git`, Compose configuration, Dockerfiles, or root build
-configuration, so the branch/HEAD, Compose role wiring, and pytest database
-configuration cannot be independently revalidated from the archive.
+The user's terminal evidence identifies branch `payment`, clean working
+tree, `git diff --check` clean, and HEAD
+`685c5e8b065e69c78dc1934ddda43b2e008bbfe0` (also reported as
+`origin/payment`). The user supplied a full-suite result of
+`1056 passed in 1673.20s (0:27:53)`. The preceding focused regression run
+reported `17 passed in 53.72s` across refund concurrency and Order consistency
+tests. These are user-reported executions; this audit does not claim to have
+executed Docker or pytest independently. The documentation archive does not
+include `.git`, Compose configuration, Dockerfiles, or root build
+configuration, so those runtime details cannot be independently revalidated
+from the archive.
 
 The project handoff specifies `--reuse-db` and forbids `--create-db` because
 the migrator role has `NOCREATEDB`; no proposed P2 test or documentation change
@@ -286,8 +290,8 @@ OutboxEvent in the same transaction.
 | R-2 | A distinct key cannot reserve beyond remaining refundable balance. | `refund.py:227–243`; `refund_repository.py:581–614` | `tests/services/payment/test_refund.py::TestRefundService::test_pending_refund_reservation_blocks_over_refund`; concurrency tests above | **No production defect.** Integrated unknown-outcome capacity scenario remains a test gap (R-6). |
 | R-3 | Concurrent distinct-key refunds cannot double-reserve. | `refund.py:158–165, 227–243` | `tests/concurrency/test_refund.py::test_concurrent_refunds_never_over_refund_one_payment` | **No gap** for over-reservation; complementary full-finalization race is separately missing under R-5. |
 | R-4 | Same key with different immutable request identity fails closed. | `refund.py:183–198`; `_validate_idempotent_request()` at `943–1006`; Refund key uniqueness `refund/models.py:106–112` | `tests/services/payment/test_refund.py::test_same_idempotency_key_with_different_amount_is_rejected`; `tests/services/payment/test_refund_idempotency_matrix.py::test_c2_same_key_different_amount_does_not_mutate_original_refund`; `::test_same_key_cannot_be_reused_with_different_immutable_request_identity`; `::test_c3_same_key_cannot_be_reused_for_another_payment` | **No gap** in inspected coverage. |
-| R-5 | Full refund transitions Order to REFUNDED exactly once through OrderStateMachine. | `refund.py:658–668, 796–843`; `order/services/state_machine.py:97–114, 181–189`; `order/services/events.py:8–38` | `tests/services/payment/test_refund_order_consistency.py::test_full_refund_atomically_finalizes_payment_order_event_and_outbox`; `::test_partial_refunds_preserve_order_until_cumulative_total_is_full`; `tests/services/payment/test_refund_idempotency_matrix.py::test_c5_concurrent_duplicate_full_refunds_persist_one_event_and_outbox` | **Test-only gap:** no two-worker, distinct-key, complementary partial-refund race that reaches exactly full and asserts one REFUNDED event/outbox. |
-| R-6 | Unknown outcome remains PENDING, retains capacity, and is not re-executed by ordinary same-key retry. | `refund.py:315–341, 714–769`; `refund_repository.py:581–614` | `tests/services/payment/test_refund.py::test_gateway_transport_error_keeps_refund_pending`; `::test_pending_refund_reservation_blocks_over_refund`; `::test_pending_refund_returned_by_idempotent_retry_is_not_executed_again` | **Test-only gap:** assertions exist separately, but no single test starts with a real gateway timeout, retries the same key, then rejects a different key without a second gateway call or second Refund row. |
+| R-5 | Concurrent complementary partial refunds that reach the exact Payment amount finalize Order to REFUNDED exactly once through OrderStateMachine. | `refund.py:658–668, 796–843`; `order/services/state_machine.py:97–114, 181–189`; `order/services/events.py:8–38` | Existing sequential consistency tests plus `tests/concurrency/test_refund_order_finalization.py::test_concurrent_complementary_partial_refunds_finalize_order_once` | **COVERED.** Two independent workers with distinct keys refund 600,000 + 400,000; persisted SUCCESS total equals Payment amount; Payment and Order are finalized; exactly one REFUNDED OrderEvent and one matching OutboxEvent. |
+| R-6 | Unknown outcome remains PENDING, retains capacity, and is not re-executed by ordinary same-key retry; distinct keys cannot over-reserve remaining capacity. | `refund.py:315–341, 714–769`; `refund_repository.py:581–614` | `tests/concurrency/test_refund_pending_capacity.py::test_concurrent_unknown_outcomes_cannot_over_reserve_refundable_capacity`; `::test_unknown_outcome_replay_and_exact_remaining_capacity_are_enforced` | **COVERED.** A real `PaymentGatewayTimeoutError` leaves a PENDING reservation; concurrent over-capacity requests serialize; same-key replay does not repeat Gateway I/O; different-key over-capacity requests fail; exact remaining capacity is accepted and further capacity is rejected. |
 | R-7 | `Payment.is_refunded` becomes true iff persisted SUCCESS total equals Payment amount. | `refund.py:647–668, 771–794`; `refund_repository.py:541–578`; `payment/models/payment.py:234–241` | `tests/services/payment/test_refund_order_consistency.py::test_full_refund_atomically_finalizes_payment_order_event_and_outbox`; `::test_partial_refunds_preserve_order_until_cumulative_total_is_full` | **No production defect.** Existing two-step sequence proves exact-full transition; a three-step variant is optional strengthening, not a proven gap. |
 | R-8 | Refund lifecycle is closed; FAILED is terminal and only definitive rejection releases capacity. | `refund/models/refund.py:282–354, 406` onward; `refund.py:343–351, 548–555, 671–712` | `tests/payment/models/test_refund.py::test_success_to_failed_is_rejected`; `::test_failed_to_success_is_rejected`; `::test_terminal_refund_rejects_gateway_evidence_updates`; `tests/services/payment/test_refund.py::test_definitive_gateway_rejection_marks_refund_failed`; `::test_pending_refund_recovery_marks_definitive_failure` | **No production defect found.** Unknown transport paths remain PENDING and do not call failure finalization. |
 | R-9 | Refund paths preserve Order → Payment → PaymentAttempt → Refund lock order. | `refund.py:158–165, 215–220, 473–504, 598–610, 682–694, 741–754`; ADR `docs/adr/payment-lock-hierarchy.md:104–127` | `tests/concurrency/test_refund.py`; `tests/concurrency/test_refund_payment_race.py`; `tests/concurrency/test_refund_recovery_lock.py` | **No production defect found.** No lock-order change proposed. |
@@ -298,58 +302,66 @@ OutboxEvent in the same transaction.
 | R-14 | Refund cannot start while direct verification/callback processing is in flight. | `refund.py:158–225`; verification/callback coordination is outside this file | `tests/concurrency/test_refund_payment_race.py::test_refund_cannot_start_while_callback_verification_is_in_flight`; `::test_refund_cannot_start_while_direct_verification_is_in_flight` | **No gap found** in the supplied coverage. |
 | R-15 | `refund_order()` computes remaining balance under Order→Payment locks and delegates to `refund()` safely. | `refund.py:383–455`; delegated capacity is rechecked at `158–243` | `tests/services/payment/test_refund_order_consistency.py::test_repeated_full_refund_order_request_returns_existing_refund`; `::test_failed_full_refund_replay_keeps_original_amount_after_later_partial_refund`; `::test_refund_order_rejects_partial_refund_key_reuse`; `tests/services/payment/test_refund_idempotency_matrix.py::test_c1_repeated_full_refund_order_request_creates_one_financial_operation`; `tests/concurrency/test_refund.py::test_concurrent_full_and_partial_refunds_never_over_reserve_payment` | **No production defect found.** The adapter releases its transaction before delegation, but `refund()` re-locks and revalidates capacity, preventing stale calculation from over-reserving. |
 
-## 5. Confirmed test gaps and proposed minimal tests
+## 5. P2 test-gap disposition
 
-No production change is justified by the inspected source. The following are test-only candidates.
+The two actionable test-only gaps identified in the initial audit have been
+implemented and validated. No production change was justified.
 
-| Candidate | Proposed path | Required proof | PostgreSQL requirement | Production change? |
-|---|---|---|---|---|
-| R-5 complementary full finalization | `tests/concurrency/test_refund_order_finalization.py` | Two distinct-key workers request 600,000 and 400,000. Assert persisted reserved total never exceeds 1,000,000; final SUCCESS total is 1,000,000; Payment is refunded; Order is REFUNDED; exactly one REFUNDED OrderEvent and one matching OutboxEvent. Count `PaymentRepository.save_refund_state` and assert no duplicate true transition. | Real Order/Payment row locks and transaction serialization; use `run_concurrently`. | Test-only. |
-| R-6 unknown outcome capacity and replay | `tests/concurrency/test_refund_pending_capacity.py` | First gateway call raises `PaymentGatewayTimeoutError` (or the exact configured gateway transport exception). Assert Refund #1 remains PENDING; second distinct key for 600,000 is rejected; no second Refund row; Payment remains not refunded; gateway called once. | Payment row lock is the serialization point for capacity. Use `run_concurrently` only if testing simultaneous second reservation; sequential assertion can remain a service test. | Test-only. |
-| R-6 complete unknown-outcome replay contract | `tests/services/payment/test_refund_unknown_outcome.py` | After real unknown outcome, same key returns the same PENDING Refund without gateway I/O; different key is rejected by reserved capacity; assert response code and empty failure reason. | PostgreSQL transaction semantics for real persisted rows; no thread required for sequential replay. | Test-only. |
-| R-11a Refund vs Order cancellation race (new scenario; see numbering note) | `tests/concurrency/test_refund_cancel_race.py` | Race partial Refund against `OrderStateMachine.transition(..., cancelled)`. Since PAID→CANCELLED is illegal, final Order must remain PAID; refund must either reserve/complete successfully or be rejected before reservation; never allow CANCELLED with committed PENDING/SUCCESS Refund. Assert final DB state. | Both contenders serialize on the real Order row lock. Use `run_concurrently`. | Test-only. |
+| Finding | Implemented test | Evidence | Disposition |
+|---|---|---|---|
+| R-5 complementary concurrent partial refunds | `tests/concurrency/test_refund_order_finalization.py::test_concurrent_complementary_partial_refunds_finalize_order_once` | Two concurrent requests with distinct idempotency keys (600,000 + 400,000); both succeed; two SUCCESS Refund rows; exact successful aggregate; Payment and Order finalized; exactly one REFUNDED OrderEvent and one matching OutboxEvent. | **CLOSED — COVERED** |
+| R-6 unknown outcome, reservation capacity, and replay | `tests/concurrency/test_refund_pending_capacity.py::test_concurrent_unknown_outcomes_cannot_over_reserve_refundable_capacity`; `::test_unknown_outcome_replay_and_exact_remaining_capacity_are_enforced` | Timeout/unknown outcome leaves PENDING and reserves capacity; concurrent over-reservation is rejected; same-key replay returns the original Refund without Gateway re-execution; exact remaining capacity is accepted; excess capacity is rejected. | **CLOSED — COVERED** |
 
-### Existing coverage that should not be duplicated
+Both tests use `tests/concurrency/_helpers.py::run_concurrently` for
+multi-worker execution and assert persisted database state. The user reports
+that the related regression command covering
+`tests/concurrency/test_refund.py`,
+`tests/concurrency/test_refund_pending_capacity.py`,
+`tests/concurrency/test_refund_order_finalization.py`, and
+`tests/services/payment/test_refund_order_consistency.py` completed with
+`17 passed in 53.72s`.
 
-- Three-step partial sequence `400,000 + 400,000 + 200,000`:
-  existing `test_refund_order_consistency.py::test_partial_refunds_preserve_order_until_cumulative_total_is_full`
-  already proves two partial operations preserve PAID until the exact cumulative
-  total reaches Payment amount, then sets Payment refunded and Order refunded
-  with one event/outbox. A three-step variant is optional strengthening only.
-  Proposed path if explicitly retained:
-  `tests/services/payment/test_refund_partial_sequence.py`.
-- Gateway I/O outside transaction:
-  already asserted by
+### Existing coverage intentionally not duplicated
+
+- Three-step partial sequence `400,000 + 400,000 + 200,000` remains optional
+  strengthening. The existing two-step sequence already proves that Order
+  remains paid until cumulative successful refunds exactly equal Payment
+  amount.
+- Gateway I/O outside transaction is covered by
   `test_refund.py::test_gateway_is_called_after_reservation_commit`.
-- Successful aggregate consistency:
-  already asserted by full/partial consistency tests and `test_c8`.
-- Gateway identity uniqueness:
-  already enforced by partial unique constraints and repository test.
+- Successful aggregate consistency is covered by the full/partial consistency
+  tests and `test_c8`.
+- Gateway identity uniqueness is enforced by partial unique constraints and
+  repository/model tests.
 
-## 6. Numbering conflict in the handoff — approval required
+### Supplemental cancellation-race proposal (R-16) — NOT APPLICABLE
 
-The supplied P2 instructions define R-10, R-11, and R-12 in §7 as:
+The initial handoff proposed a Refund-versus-Order-cancellation race as a
+supplemental R-16. Review of the state-machine contract shows that
+`PAID -> CANCELLED` is illegal, while refund initiation requires an eligible
+refundable Order state. The existing
+`tests/concurrency/test_order_cancellation_invariants.py::test_paid_order_cannot_be_cancelled_through_model_method`
+also asserts that a paid Order remains PAID and has no cancellation timestamp
+when cancellation is attempted through the model API.
 
-- R-10: no gateway I/O while Payment row is locked.
-- R-11: successful refund aggregate matches persisted SUCCESS rows.
-- R-12: gateway identity uniqueness constraints.
+A dedicated race test would therefore race a valid refund against an invalid
+state transition; it would not exercise two competing valid lifecycle
+operations or establish an independent financial invariant. No separate R-16
+test is warranted under the current state machine. This is a scope decision,
+not a claim that a concurrent Refund-versus-cancellation test was executed.
 
-However, the later Step 3 test plan reuses those same IDs for different scenarios:
+## 6. Numbering conflict in the handoff — resolved
 
-- “R-10 — Partial sequence reaches exact full” (maps primarily to R-7).
-- “R-11 — Refund vs Order cancellation race” (new scenario related to R-9/R-13;
-  it is not the defined cumulative-total invariant).
-- “R-12 — Unknown gateway outcome stays PENDING” (maps to R-6).
+The authoritative R-1…R-15 identifiers remain those in the invariant matrix.
+The later test-plan references that reused R-10, R-11, and R-12 are not
+authoritative:
+- Partial-sequence strengthening maps to the already-covered cumulative
+  finalization behavior (principally R-7), not a new R-10.
+- Refund-versus-cancellation was evaluated as supplemental R-16 and classified
+  NOT APPLICABLE for the current transition policy.
+- Unknown gateway outcomes map to R-6, not R-12.
 
-This audit preserves the original R-1…R-15 definitions from the invariant matrix.
-Do not silently renumber invariants or create duplicate tests. Before Step 3,
-approve one of these approaches:
-
-1. Keep R-1…R-15 definitions as written and treat cancellation race as a new
-   supplemental invariant (R-16); map unknown outcome tests to R-6; do not add
-   a redundant R-10/R-11/R-12 test.
-2. Publish a corrected, authoritative invariant matrix with the intended new
-   definitions and update every scenario/test reference consistently.
+No invariant was silently renumbered, and no duplicate test was added.
 
 ## 7. Out-of-scope observations (not addressed)
 
@@ -364,15 +376,39 @@ approve one of these approaches:
 - Live PostgreSQL grants, Compose environment, pytest configuration, and
   migration state were not included in the archive and were not queried.
 
-## 8. P2 decision
+## 8. P2 closure decision
 
-**P2 is not closed yet.** The inspected source has no proven production defect.
-The two principal remaining evidence gaps are R-5 complementary concurrent
-finalization and R-6 integrated unknown-outcome capacity/replay. The Refund vs
-Order cancellation race is a useful additional PostgreSQL regression test
-because it exercises the Order-root lock interaction, despite the existing
-state machine already rejecting PAID→CANCELLED.
+**P2 IS CLOSED.**
 
-No tests should be written until this audit and the numbering decision in §6
-are accepted. After acceptance, implement only the approved test-only cases,
-one file and one commit at a time, preserving the full-suite baseline.
+Closure is based on the following evidence:
+
+1. No reproducible production defect was established in the inspected refund
+   implementation; no production-code change was required.
+2. R-5 is covered by the committed concurrent complementary partial-refund
+   test. The test verifies exact cumulative financial completion and exactly
+   one Order REFUNDED event plus one matching outbox event.
+3. R-6 is covered by committed tests for real unknown Gateway outcomes,
+   pending-capacity reservation, same-key replay without Gateway re-execution,
+   exact remaining capacity, and rejection beyond that capacity.
+4. The user reports the related regression selection passed:
+   `17 passed in 53.72s`.
+5. The user reports the complete test suite passed:
+   `1056 passed in 1673.20s (0:27:53)`.
+6. The reported Git state is clean, `git diff --check` is clean, and HEAD is
+   `685c5e8b065e69c78dc1934ddda43b2e008bbfe0` on `payment` and
+   `origin/payment`.
+7. No schema, migration, lock-order, Gateway contract, or refund idempotency
+   semantics were changed as part of this P2 closure.
+
+### Closure boundary
+
+This decision closes the P2 refund financial-integrity audit against the
+reviewed baseline and test evidence. It does not certify external Gateway
+behavior, live production database grants, deployment configuration, or
+operational reconciliation procedures beyond the inspected sources and
+reported tests. The out-of-scope observations in §7 remain separate work and
+must not be treated as unresolved P2 blockers.
+
+**Final disposition:** R-1…R-15 reviewed; R-5 and R-6 test gaps closed;
+supplemental R-16 NOT APPLICABLE; no proven production defect; full suite
+reported green; **P2 CLOSED**.
