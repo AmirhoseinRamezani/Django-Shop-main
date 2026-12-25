@@ -1,19 +1,24 @@
 # tests/concurrency/test_order_cancellation_invariants.py
 from datetime import timedelta
 from io import StringIO
+from queue import Queue
 
 import pytest
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connections
 from django.utils import timezone
 
 from order.events.order_event import OrderEvent, OrderEventType
 from order.models import (
     CouponReservation,
     CouponReservationStatus,
+    CouponReconciliationOperation,
+    CouponReconciliationStatus,
     InventoryReservation,
     InventoryReservationStatus,
+    OrderModel,
     OrderStatusType,
 )
 from order.services.inventory import InventoryService
@@ -23,6 +28,7 @@ from order.services.confirm_payment import confirm_order_payment
 from tests.concurrency.base import ConcurrentRunner
 from tests.factories.order import OrderFactory, OrderItemFactory
 from tests.factories.payment import PaymentAttemptFactory, PaymentFactory
+from payment.repositories.payment_repository import PaymentRepository
 from tests.factories.shop import CouponFactory, ProductFactory
 
 
@@ -249,3 +255,115 @@ def test_concurrent_expiration_workers_release_order_once():
         order=order,
         type=OrderEventType.EXPIRED,
     ).count() == 1
+
+
+def test_coupon_reconciliation_races_with_inventory_restore():
+    """Coupon recovery and direct inventory restore serialize on the Order."""
+    assert connections["default"].vendor == "postgresql", (
+        "This regression test requires PostgreSQL row-lock semantics."
+    )
+
+    coupon = CouponFactory(max_limit_usage=1)
+    product = ProductFactory(stock=10)
+    order = OrderFactory(
+        payable=True,
+        coupon=coupon,
+        coupon_code=coupon.code,
+        coupon_discount_percent=coupon.discount_percent,
+    )
+    item = OrderItemFactory(order=order, product=product, quantity=2)
+
+    InventoryService.reserve(order)
+    coupon_reservation = CouponService.reserve_for_order(order)
+    payment = PaymentFactory(order=order)  # PENDING: outcome is unresolved.
+
+    # Cancellation must retain both reservations while the provider outcome
+    # is unresolved. The on_commit reconciliation runs and records RETRY.
+    OrderStateMachine.transition(
+        order=order,
+        to_status=OrderStatusType.cancelled,
+    )
+
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    item.inventory_reservation.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+
+    assert product.stock == 8
+    assert item.inventory_reservation.status == InventoryReservationStatus.RESERVED
+    assert coupon.reserved_count == 1
+    assert coupon_reservation.status == CouponReservationStatus.RESERVED
+    assert coupon_reservation.reconciliation.status == CouponReconciliationStatus.RETRY
+    payment.refresh_from_db()
+    assert payment.is_pending
+
+    # A definitive failed Payment removes the unresolved-outcome guard.
+    payment.fail()
+    PaymentRepository.save(payment, update_fields=("status",))
+
+    order_id = order.pk
+    outcomes: Queue[tuple[str, object]] = Queue()
+    worker_backend_pids: dict[str, int] = {}
+
+    def record_backend_pid(key: str) -> None:
+        with connections["default"].cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            worker_backend_pids[key] = cursor.fetchone()[0]
+
+    def restore_inventory() -> None:
+        record_backend_pid("restore")
+        worker_order = OrderModel.objects.get(pk=order_id)
+        outcomes.put(("restore", InventoryService.restore(worker_order)))
+
+    def reconcile_coupon() -> None:
+        record_backend_pid("reconcile")
+        outcomes.put(
+            ("reconcile", CouponService.reconcile_order(order_id))
+        )
+
+    ConcurrentRunner().run(restore_inventory, reconcile_coupon)
+
+    results = dict(outcomes.get_nowait() for _ in range(2))
+    assert len(set(worker_backend_pids.values())) == 2
+    assert results["reconcile"] is True
+    assert results["restore"] in (0, 1)
+
+    # Re-open a fresh connection after both worker connections have closed.
+    connections["default"].close()
+
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    order.refresh_from_db()
+    payment.refresh_from_db()
+    inventory_reservation = InventoryReservation.objects.get(order_item=item)
+    coupon_reservation.refresh_from_db()
+    reconciliation = coupon_reservation.reconciliation
+
+    assert order.status == OrderStatusType.cancelled
+    assert payment.is_failed
+    assert product.stock == 10
+    assert product.stock >= 0
+    assert inventory_reservation.status == InventoryReservationStatus.RELEASED
+    assert inventory_reservation.quantity == item.quantity
+    assert inventory_reservation.released_at is not None
+    assert coupon.reserved_count == 0
+    assert coupon.used_count == 0
+    assert coupon_reservation.status == CouponReservationStatus.RELEASED
+    assert coupon_reservation.released_at is not None
+    assert reconciliation.status == CouponReconciliationStatus.RESOLVED
+    assert reconciliation.expected_operation == CouponReconciliationOperation.RELEASE
+
+    # A subsequent retry must remain idempotent for both aggregates.
+    assert CouponService.reconcile_order(order_id) is True
+    assert InventoryService.restore(OrderModel.objects.get(pk=order_id)) == 0
+
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    inventory_reservation.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+
+    assert product.stock == 10
+    assert coupon.reserved_count == 0
+    assert coupon.used_count == 0
+    assert inventory_reservation.status == InventoryReservationStatus.RELEASED
+    assert coupon_reservation.status == CouponReservationStatus.RELEASED

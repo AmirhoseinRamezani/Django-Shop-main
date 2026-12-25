@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import traceback
 from collections.abc import Callable
 
 from tests.concurrency._helpers import run_concurrently
@@ -21,7 +22,7 @@ class ConcurrentRunner:
         if errors:
             self.errors = errors
             details = "\n".join(
-                f"{type(error).__name__}: {error}"
+                "".join(traceback.format_exception(error))
                 for error in errors
             )
             raise AssertionError(
