@@ -367,3 +367,154 @@ def test_coupon_reconciliation_races_with_inventory_restore():
     assert coupon.used_count == 0
     assert inventory_reservation.status == InventoryReservationStatus.RELEASED
     assert coupon_reservation.status == CouponReservationStatus.RELEASED
+
+
+def test_coupon_reconciliation_failure_does_not_rollback_inventory_restore(
+    monkeypatch,
+):
+    coupon = CouponFactory(max_limit_usage=1)
+    product = ProductFactory(stock=10)
+    order = OrderFactory(
+        payable=True,
+        coupon=coupon,
+        coupon_code=coupon.code,
+        coupon_discount_percent=coupon.discount_percent,
+    )
+    item = OrderItemFactory(order=order, product=product, quantity=2)
+
+    InventoryService.reserve(order)
+    coupon_reservation = CouponService.reserve_for_order(order)
+
+    # Fail the accounting transaction after cancellation/Inventory Restore
+    # has committed. reconcile_order must persist a retryable recovery record.
+    def fail_reconcile(order_id):
+        raise RuntimeError("simulated coupon recovery failure")
+
+    monkeypatch.setattr(
+        CouponService,
+        "_reconcile_order_transaction",
+        staticmethod(fail_reconcile),
+    )
+    OrderStateMachine.transition(
+        order=order,
+        to_status=OrderStatusType.cancelled,
+    )
+    # Undo the patch before the durable retry command runs so the command
+    # exercises the real reconciliation path.
+    monkeypatch.undo()
+
+    order.refresh_from_db()
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    item.inventory_reservation.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+    reconciliation = coupon_reservation.reconciliation
+
+    assert order.status == OrderStatusType.cancelled
+    assert product.stock == 10
+    assert item.inventory_reservation.status == InventoryReservationStatus.RELEASED
+    assert item.inventory_reservation.released_at is not None
+    assert coupon.reserved_count == 1
+    assert coupon.used_count == 0
+    assert coupon_reservation.status == CouponReservationStatus.RESERVED
+    assert reconciliation.status == CouponReconciliationStatus.RETRY
+    assert reconciliation.expected_operation == CouponReconciliationOperation.RELEASE
+    assert reconciliation.failure_reason
+
+    # The durable retry command repairs the independent Coupon aggregate.
+    call_command("reconcile_coupon_reservations", stdout=StringIO())
+
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+    reconciliation.refresh_from_db()
+
+    assert product.stock == 10
+    assert coupon.reserved_count == 0
+    assert coupon.used_count == 0
+    assert coupon_reservation.status == CouponReservationStatus.RELEASED
+    assert reconciliation.status == CouponReconciliationStatus.RESOLVED
+
+
+def test_coupon_reconciliation_command_recovers_when_on_commit_callback_is_lost(
+    monkeypatch,
+):
+    coupon = CouponFactory(max_limit_usage=1)
+    product = ProductFactory(stock=10)
+    order = OrderFactory(
+        payable=True,
+        coupon=coupon,
+        coupon_code=coupon.code,
+        coupon_discount_percent=coupon.discount_percent,
+    )
+    item = OrderItemFactory(order=order, product=product, quantity=2)
+
+    InventoryService.reserve(order)
+    coupon_reservation = CouponService.reserve_for_order(order)
+    registered_callbacks = []
+
+    def capture_without_running_callback(func, using=None, robust=False):
+        registered_callbacks.append((func, robust))
+
+    # Model a process crash after commit but before the on_commit callback
+    # starts. The durable reconciliation row must be sufficient for recovery.
+    import order.services.coupon as coupon_module
+
+    monkeypatch.setattr(
+        coupon_module.transaction,
+        "on_commit",
+        capture_without_running_callback,
+    )
+    OrderStateMachine.transition(
+        order=order,
+        to_status=OrderStatusType.cancelled,
+    )
+    monkeypatch.undo()
+
+    assert len(registered_callbacks) == 1
+    assert registered_callbacks[0][1] is True
+
+    order.refresh_from_db()
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    item.inventory_reservation.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+
+    assert order.status == OrderStatusType.cancelled
+    assert product.stock == 10
+    assert item.inventory_reservation.status == InventoryReservationStatus.RELEASED
+    assert coupon.reserved_count == 1
+    assert coupon_reservation.status == CouponReservationStatus.RESERVED
+
+    # The reservation row is created at checkout with RESOLVED/NONE. Because
+    # the on_commit callback never ran, the outbox row is still untouched;
+    # the periodic command must infer RELEASE from committed Order evidence.
+    reconciliation = coupon_reservation.reconciliation
+    assert reconciliation.status == CouponReconciliationStatus.RESOLVED
+    assert reconciliation.expected_operation == CouponReconciliationOperation.NONE
+
+    call_command("reconcile_coupon_reservations", stdout=StringIO())
+
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+    reconciliation = coupon_reservation.reconciliation
+    reconciliation.refresh_from_db()
+
+    assert product.stock == 10
+    assert coupon.reserved_count == 0
+    assert coupon.used_count == 0
+    assert coupon_reservation.status == CouponReservationStatus.RELEASED
+    assert reconciliation.status == CouponReconciliationStatus.RESOLVED
+    assert reconciliation.expected_operation == CouponReconciliationOperation.RELEASE
+
+    # Re-running recovery must not release capacity or stock a second time.
+    call_command("reconcile_coupon_reservations", stdout=StringIO())
+    product.refresh_from_db()
+    coupon.refresh_from_db()
+    coupon_reservation.refresh_from_db()
+
+    assert product.stock == 10
+    assert coupon.reserved_count == 0
+    assert coupon.used_count == 0
+    assert coupon_reservation.status == CouponReservationStatus.RELEASED
