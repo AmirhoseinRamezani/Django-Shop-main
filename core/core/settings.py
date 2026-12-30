@@ -12,8 +12,21 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 
 from pathlib import Path
+
 from decouple import config
 from django.core.exceptions import ImproperlyConfigured
+
+from core.security_config import (
+    DjangoEnvironment,
+    parse_allowed_hosts,
+    parse_bool,
+    parse_csrf_trusted_origins,
+    parse_environment,
+    production_database_ssl_options,
+    required_production_http_settings,
+    resolve_signing_secrets,
+    validate_debug,
+)
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -23,21 +36,74 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = config("SECRET_KEY",default='django-insecure-v!!p07q542ol1a=jzhp^c)bq%+=^odvfqbem%22mupm!-npqgr')
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = config("DEBUG",cast=bool,default=True)
+# One explicit environment contract controls every security-sensitive default.
+DJANGO_ENV = parse_environment(config("DJANGO_ENV", default=None))
+IS_PRODUCTION = DJANGO_ENV is DjangoEnvironment.PRODUCTION
+TESTING = DJANGO_ENV is DjangoEnvironment.TEST
 
-TESTING = config("TESTING", default="0") =="1"
-
-if TESTING:
-    DEBUG = False
-
-ALLOWED_HOSTS =  config(
-    "ALLOWED_HOSTS",
-    cast=lambda v: [s.strip() for s in v.split(",")],
-    default="localhost,127.0.0.1"
+_secret_key, _jwt_access_secret, _jwt_refresh_secret = resolve_signing_secrets(
+    DJANGO_ENV,
+    secret_key=config("SECRET_KEY", default=None),
+    access_secret=config("JWT_ACCESS_SECRET", default=None),
+    refresh_secret=config("JWT_REFRESH_SECRET", default=None),
 )
+SECRET_KEY = _secret_key
+JWT_ACCESS_SECRET = _jwt_access_secret
+JWT_REFRESH_SECRET = _jwt_refresh_secret
+
+_debug_default = None if IS_PRODUCTION else (False if TESTING else True)
+DEBUG = validate_debug(
+    config("DEBUG", default=_debug_default),
+    production=IS_PRODUCTION,
+)
+
+_allowed_hosts = config(
+    "ALLOWED_HOSTS",
+    default=None if IS_PRODUCTION else (
+        "testserver,localhost,127.0.0.1" if TESTING else "localhost,127.0.0.1"
+    ),
+)
+ALLOWED_HOSTS = parse_allowed_hosts(_allowed_hosts, production=IS_PRODUCTION)
+
+CSRF_TRUSTED_ORIGINS = parse_csrf_trusted_origins(
+    config("CSRF_TRUSTED_ORIGINS", default=None),
+    production=IS_PRODUCTION,
+)
+
+if IS_PRODUCTION:
+    _http_security = required_production_http_settings(
+        {
+            name: config(name, default=None)
+            for name in (
+                "SECURE_SSL_REDIRECT",
+                "SECURE_HSTS_SECONDS",
+                "SESSION_COOKIE_SECURE",
+                "CSRF_COOKIE_SECURE",
+            )
+        }
+    )
+else:
+    _http_security = {
+        "SECURE_SSL_REDIRECT": parse_bool(
+            config("SECURE_SSL_REDIRECT", default=False),
+            setting_name="SECURE_SSL_REDIRECT",
+        ),
+        "SECURE_HSTS_SECONDS": 0,
+        "SESSION_COOKIE_SECURE": False,
+        "CSRF_COOKIE_SECURE": False,
+        "SECURE_PROXY_SSL_HEADER": None,
+    }
+
+SECURE_SSL_REDIRECT = _http_security["SECURE_SSL_REDIRECT"]
+SECURE_HSTS_SECONDS = _http_security["SECURE_HSTS_SECONDS"]
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_PRELOAD = False
+SESSION_COOKIE_SECURE = _http_security["SESSION_COOKIE_SECURE"]
+CSRF_COOKIE_SECURE = _http_security["CSRF_COOKIE_SECURE"]
+SECURE_PROXY_SSL_HEADER = _http_security["SECURE_PROXY_SSL_HEADER"]
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "same-origin"
 
 # Application definition
 
@@ -110,21 +176,6 @@ REST_FRAMEWORK = {
     ],
 }
 
-_MIN_JWT_SECRET_BYTES = 32
-
-
-def _load_jwt_secret(setting_name: str) -> str:
-    secret = str(config(setting_name, default=SECRET_KEY))
-    if len(secret.encode("utf-8")) < _MIN_JWT_SECRET_BYTES:
-        raise ImproperlyConfigured(
-            f"{setting_name} must contain at least {_MIN_JWT_SECRET_BYTES} bytes "
-            "for HS256 signing."
-        )
-    return secret
-
-JWT_ACCESS_SECRET = _load_jwt_secret("JWT_ACCESS_SECRET")
-JWT_REFRESH_SECRET = _load_jwt_secret("JWT_REFRESH_SECRET")
-
 # Database
 # https://docs.djangoproject.com/en/4.2/ref/settings/#databases
 
@@ -153,21 +204,38 @@ def _database_password() -> str:
     return _required_database_setting("PGDB_PASSWORD")
 
 
+if IS_PRODUCTION:
+    _database_ssl_options = production_database_ssl_options(
+        sslmode=config("PGDB_SSLMODE", default=None),
+        root_certificate=config("PGDB_SSLROOTCERT", default=None),
+    )
+else:
+    _database_ssl_options = {
+        "sslmode": config("PGDB_SSLMODE", default="prefer"),
+    }
+    _root_certificate = config("PGDB_SSLROOTCERT", default=None)
+    if _root_certificate:
+        _database_ssl_options["sslrootcert"] = _root_certificate
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": _required_database_setting("PGDB_NAME"),
         "USER": _required_database_setting("PGDB_USER"),
         "PASSWORD": _database_password(),
-        "HOST": config("PGDB_HOST", default="db"),
+        "HOST": (
+            _required_database_setting("PGDB_HOST")
+            if IS_PRODUCTION
+            else config("PGDB_HOST", default="db")
+        ),
         "PORT": config("PGDB_PORT", cast=int, default=5432),
         "CONN_MAX_AGE": config("PGDB_CONN_MAX_AGE", cast=int, default=60),
         "CONN_HEALTH_CHECKS": True,
         "OPTIONS": {
             "client_encoding": "UTF8",
             "connect_timeout": config("PGDB_CONNECT_TIMEOUT", cast=int, default=5),
-            "sslmode": config("PGDB_SSLMODE", default="prefer"),
             "application_name": config("PGDB_APPLICATION_NAME", default="django-shop-main"),
+            **_database_ssl_options,
         },
     }
 }
@@ -279,7 +347,9 @@ else:
 # DEBUG TOOLBAR (Docker-safe + Test-safe)
 # --------------------
 SHOW_DEBUGGER_TOOLBAR = (
-    DEBUG and not config("DISABLE_DEBUG_TOOLBAR", cast=bool, default=False)
+    DEBUG
+    and not IS_PRODUCTION
+    and not config("DISABLE_DEBUG_TOOLBAR", cast=bool, default=False)
 )
 
 if SHOW_DEBUGGER_TOOLBAR:

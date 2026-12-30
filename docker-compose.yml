@@ -43,6 +43,7 @@ services:
       - "8000:8000"
     environment:
       DEBUG: ${DEBUG:-True}
+      DJANGO_ENV: ${DJANGO_ENV:-development}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
@@ -54,6 +55,8 @@ services:
       PGDB_PORT: "5432"
       PGDB_SSLMODE: ${PGDB_SSLMODE:-prefer}
       PGDB_RUNTIME_ROLE: django_runtime
+      PGDB_RUNTIME_USER: django_runtime
+      PGDB_RUNTIME_PASSWORD: ${DJANGO_RUNTIME_PASSWORD:?Set DJANGO_RUNTIME_PASSWORD in the project .env}
     restart: always
 
   migrate:
@@ -62,6 +65,7 @@ services:
     command: python manage.py migrate --noinput
     environment:
       DEBUG: "False"
+      DJANGO_ENV: ${DJANGO_ENV:-development}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
@@ -94,7 +98,7 @@ services:
     command: pytest
     profiles: [test]
     environment:
-      TESTING: "1"
+      DJANGO_ENV: test
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the project .env}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Set JWT_ACCESS_SECRET in the project .env}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in the project .env}
